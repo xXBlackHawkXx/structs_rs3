@@ -296,10 +296,10 @@ async function run() {
   try {
     const doc = dom.window.document;
     assert.equal(doc.querySelectorAll('tbody tr').length,100);
-    assert.equal(doc.querySelectorAll('.cursor-preview').length,100);
-    const first = doc.querySelector('.cursor-preview');
-    assert.ok(first.src.endsWith('/898-0.png'));
-    assert.equal(first.parentElement.getAttribute('href'),'index.html?type=cursors&id=0');
+    assert.equal(doc.querySelectorAll('.cursor-preview').length,0);
+    const view = doc.querySelector('main > .table-wrap > table');
+    assert.deepEqual([...view.tHead.rows[0].cells].map(cell=>cell.textContent),['id','name','size','refs']);
+    assert.equal(view.tBodies[0].rows[0].querySelector('a').getAttribute('href'),'index.html?type=cursors&id=0');
   } finally { dom.window.close(); }
 
   dom = await open('?type=cursors&id=45');
@@ -375,9 +375,7 @@ async function run() {
       assert.equal(view.tBodies[0].rows.length,Math.min(100,total));
       assert.equal(doc.querySelector('#config-type').value,type);
       assert.ok(doc.querySelector('.pagination [role=status]').textContent.endsWith(`of ${total.toLocaleString()}`));
-      if (['mapelements','mapsceneicons','hitsplats','healthbars'].includes(type)) {
-        assert.ok([...view.tHead.rows[0].cells].some(cell=>cell.textContent==='preview'));
-      }
+      assert.equal([...view.tHead.rows[0].cells].some(cell=>cell.textContent==='preview'),false);
     } finally { dom.window.close(); }
   }
 
@@ -641,7 +639,7 @@ async function smoke() {
     try {
       const doc = dom.window.document;
       assert.equal(doc.querySelector('main .error'),null,`${type} detail failed`);
-      assert.ok(doc.querySelector('h1').textContent.startsWith(`${type.toUpperCase()} #${entry.id}`));
+      assert.equal(doc.querySelector('h1').textContent,`${type.toUpperCase()} #${entry.id}${entry.name?': '+entry.name:''}`);
       assert.equal(doc.querySelector('.browse-all').getAttribute('href'),`index.html?type=${type}`);
     } finally { dom.window.close(); }
   }

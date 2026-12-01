@@ -1,19 +1,65 @@
 # RS3 cache config viewer
 
-A local static recreation of the [Chisel struct viewer](https://chisel.weirdgloop.org/structs_rs3/index.html), built from [Joshua-F/rs3-dumps/config](https://github.com/Joshua-F/rs3-dumps/tree/master/config).
+A static interface for streaming the latest published RS3 configs, sprites and recorded audio, with separately loaded historical data. Config definitions come from [Joshua-F/rs3-dumps](https://github.com/Joshua-F/rs3-dumps), asset/history metadata from archive.rsprox.net, and recording bytes directly from OpenRS2.
 
 ## Run
 
-Python 3.11 or newer is required. No third-party packages, API keys, Node dependencies, or database are needed.
+Python 3.11 or newer packages and serves the interface. Packaging makes no upstream requests and includes no cache definitions or asset bytes. Small count summaries are bundled separately. No API keys, backend database or Node build is required.
 
 From this folder:
 
 ```powershell
-python -m pipeline.build
+python tools/package_runtime.py
 python tools/serve.py
 ```
 
-After the build completes, open **http://127.0.0.1:8000/**. Generated output and downloaded dumps are not included in source control, so a clean checkout must run `python -m pipeline.build` before `python tools/serve.py`. The combined command generates missing comparisons, retains compact history inputs, and builds the viewer at the same immutable dump commit.
+Open **http://127.0.0.1:8000/**. The interface resolves the latest published live snapshot at runtime. There is no cache selector. Config types, typed dependencies and symbol tables load as needed. Navigation retains the worker and loaded collections. Incoming references appear progressively as each collection is checked; only candidate fields go through the typed parser. Definitions, listings, histories and reference results are cached in IndexedDB against their immutable snapshot/publication identities, with an in-memory fallback. A first reference lookup still needs its source collections; completed lookups are reused across visits and reloads. The browser's HTTP cache reuses immutable sources.
+
+Config listings use compressed, snapshot-specific metadata and render without starting Python or downloading a config dump. Detail pages fetch the requested record with a verified byte-range request to the immutable upstream dump. Linked config names and previews come from metadata, so resolving a link does not require downloading that target collection. Parameter definitions and database schemas remain small on-demand dependencies. The current sequence listing is about 440 KB compressed, compared with its 53 MB source dump.
+
+The existing Python value parsers run in a dedicated worker through **Pyodide 0.27.7**, loaded from jsDelivr. This keeps typed links, tuple parsing, achievement requirements and Quick Chat behaviour shared with the legacy builder. The parser warms in the background after a config listing opens. A direct first visit to a record can still incur WebAssembly startup. Sprite and recorded-audio pages do not need that runtime unless an audio container requires BZip2 decompression. A modern browser with WebAssembly, workers, streaming fetch, DecompressionStream, canvas and Web Audio is required.
+
+The **Sprites**, **Sounds**, **Recordings** and **Jingles** links browse published assets for the exact same OpenRS2 cache ID. Sprites support palette/alpha and truecolour formats, frames, and identity-linked historical previews. Audio streams verified Ogg chunks from OpenRS2, with play/pause, five-second skips in either direction, a seek bar, elapsed/total time and volume control for both current and historical recordings. It does not autoplay. “Recordings” lists the publisher's recording catalogue, which includes sources beyond named music tracks. MIDI/synth rendering, model rendering and map rendering are not included in this runtime asset layer.
+
+Config history reads every published event for the record from range-addressed timeline packs; it does not replay all caches locally. It uses the original styled history renderer, with word-level highlights, field labels and Raw/Parsed controls. Parsed streamed history conservatively decodes quoted text without resolving old names against today's definitions. Sprite and recording history use the publisher's identity rules, including reassignments and coverage boundaries. Missing historical inputs are reported as unavailable rather than as removals. Enable **Include historical IDs** on a config listing to discover IDs absent from the latest cache. These entries open their published timelines; archived display names are not guessed from current data. Coverage is limited by upstream publications; it is not a promise that every OpenRS2 snapshot has already been indexed.
+
+`dist-runtime/` contains the frontend, parser source and derived listing/seek/count metadata (currently about 30 MB). Definitions and asset bytes remain upstream. Each visit fetches only the relevant metadata files and records. Publish that directory on an ordinary static host. The latest snapshot means the latest live snapshot in the upstream **published dump catalogue**, so unsupported/unpublished snapshots are not silently substituted. A cache without published seek/listing metadata uses the full-stream fallback until metadata is refreshed.
+
+The index and Browse dropdown include configs and assets together. Index counts use `frontend/runtime-counts.json` only when its revision matches the latest snapshot. Asset counts also match their publication versions. When no matching summary is available, counts load progressively from the current source collections and are cached for reuse; counting skips typed dependency/reference parsing. The small bundled summary contains counts only, requires no dump build during packaging, and never pins the site to its snapshot. A first visit to a newer snapshot can take longer while its counts are calculated.
+
+Config tables load their reference counts from compressed, snapshot-specific summaries in `frontend/reference-counts/`. Each table needs one small count file, fetched alongside its definition index; zero counts, numeric sorting and the Referenced records filter remain available. Summaries are checksum-checked and cached across visits. The initial summaries cover all 36 config tables and total about 140 KB compressed. Definitions, history and media still stream independently.
+
+Refresh summaries before publishing a new cache revision:
+
+```powershell
+python -m tools.reference_counts --latest --summary frontend/runtime-counts.json
+python -m tools.config_index --latest
+python tools/package_runtime.py
+```
+
+These commands index typed references and create listing/byte-offset metadata when missing, without generating definition pages or history. Existing generated reference indexes can instead be exported with `python -m tools.reference_counts --site dist`. The deployment workflow runs both metadata refreshes automatically. If upstream publishes a newer cache before refreshed metadata is deployed, the browser can stream the source collections and calculate counts; this first fallback is slower. Counts and offsets from another revision are never substituted. Background full reference scans can coexist with foreground record ranges; records are not held behind a running collection download. A verified zero incoming-reference count avoids a scan altogether.
+
+## Runtime verification
+
+```powershell
+python -m unittest discover -s tests -v
+npm install --prefix .cache/runtime-check --no-save --ignore-scripts pyodide@0.27.7 jsdom@29.1.1 fake-indexeddb@6.2.8
+node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs
+# Include live checks against upstream metadata, sprites, audio and config data:
+$env:RS3_LIVE_TEST = '1'
+node --test tests/test_runtime.mjs
+```
+
+These checks cover snapshot binding, checksums, same-day historical events, removed records, sprite decoding, UTF-8 streaming, on-demand dependencies, real WebAssembly parser execution, reference filtering, persistent result reuse, foreground navigation during reference downloads and the original history/reference formatting. The existing generated-data renderer checks remain available below.
+
+## Legacy generated-data builds
+
+The original offline workflow is retained for comparison and existing integrations:
+
+```powershell
+python -m pipeline.build
+python tools/serve.py --directory dist
+```
 
 The first build downloads approximately 190 MB of text dumps. Builds resolve `master` to one commit before downloading, cache files under `.cache/<commit>/`, and record the commit and SHA-256 hashes in `dist/data/manifest.json`. Running the build again checks for a newer commit and reuses downloads for the selected commit. Data is fetched during the build; browsing does not call GitHub. Detail chunks are written incrementally, and native field usage is collected only for types that have field browsers, keeping large animation dumps from retaining unused data.
 
@@ -48,19 +94,13 @@ Run the commands in this README from the repository root. Builds copy `frontend/
 
 ## GitHub Pages
 
-The [deployment workflow](.github/workflows/deploy-pages.yml) runs only when started manually through **Actions → Build and deploy cache viewer → Run workflow**, with an optional dump branch/tag/commit (default: `master`). Only default-branch runs deploy or commit history.
+The deployment workflow runs manually through **Actions → Package and deploy streaming cache viewer → Run workflow**. It tests the code, refreshes missing reference-count and listing/seek metadata for the latest published revision, packages `dist-runtime/`, checks the browser transports/parser, and uploads the static interface. Missing metadata requires downloading the current text dumps for indexing; both refreshes reuse those files. The workflow generates no definition pages or comparisons and commits no history. Only default-branch runs deploy.
 
-Each run tests the Python packages, resolves the selected dump to an exact snapshot SHA, and walks its first-parent history back to the last retained adjacent comparison. It generates every intervening comparison, merges the compact reports into `history/`, then builds the viewer at that same SHA. Maintenance commits without dated cache titles are skipped. Every manual run forces a build, including when retrying a failed deployment whose history has already been retained.
+1. Place this folder's source files and `.github/workflows/deploy-pages.yml` in your repository. If the viewer is in a subdirectory, set the workflow's `PROJECT_DIR` accordingly.
+2. In **Settings → Pages → Build and deployment**, select **GitHub Actions**.
+3. Run the deployment workflow. It reports the site URL.
 
-Successful builds run frontend checks and the size check before committing updated `history/` inputs as `github-actions[bot]`, uploading `dist`, and deploying Pages. The build job requests `contents: write` for those history commits. Bot commits use `GITHUB_TOKEN`, so they do not recursively start another push workflow; deployment continues in the same run. Existing write restrictions on the default branch must permit that history commit. The deployment job keeps separate Pages/OIDC permissions. No personal access token is required. [GitHub token behaviour](https://docs.github.com/en/actions/concepts/security/github_token)
-
-1. Commit this folder's source files and `.github/workflows/deploy-pages.yml` to your repository. The workflow must be at the repository root's `.github/workflows/` path. If the viewer is in a subdirectory, set the workflow's `PROJECT_DIR` to that path, such as `structs_rs3` or `Tools/structs_rs3`.
-2. In **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**.
-3. After pushing the workflow to the default branch, use **Actions → Build and deploy cache viewer → Run workflow**. The deployment job reports the site URL.
-
-The workflow builds with `python -m builder.build --compress-json`. This stores generated data as `.json.gz`, keeps the bootstrap manifest and frontend assets uncompressed, and lets the browser decompress fetched data. Relative asset links support both repository Pages sites and account/custom-domain sites. Normal local builds continue to use plain JSON. For a compressed local build, use the same flag and run `python tools/serve.py` as usual.
-
-The full dataset requires compression for [GitHub Pages' 1 GB published-site limit](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits); the workflow rejects oversized output before uploading. Compressed builds require a browser with [DecompressionStream support](https://developer.mozilla.org/en-US/docs/Web/API/DecompressionStream). Generated `dist/`, raw reports, and download caches stay ignored. Compact `history/` inputs are committed so history survives clean runners and failed deployments.
+Relative interface/parser URLs support repository Pages and custom-domain sites. Remote cache requests go directly to the public upstream services. No personal access token is needed.
 
 ## Viewer
 
@@ -68,9 +108,9 @@ The full dataset requires compression for [GitHub Pages' 1 GB published-site lim
 - Quick Chat categories (`type=quickchatcategories`) and phrases (`type=quickchatphrases`) come from `dump.quickchatcat` and `dump.quickchatphrase`. Listings show searchable/sortable descriptions or phrase text alongside dump names. Category entries link to subcategories and phrases, with printable shortcut keys shown alongside their numeric codes. Phrases link to automatic responses, and all these relationships have incoming references.
 - Quick Chat templates retain their commands as text. Supported command arguments resolve to enums, varbits, player variables, and skill symbol IDs, with reverse references to linked configs. Unknown commands remain literal text; player-specific values are not evaluated. Shared parameters and database/enum values typed as `chatcat` or `chatphrase` link to the new records.
 - Player variables (`type=varplayers`, `dump.varp`), map elements (`mapelements`, `dump.mel`), map scene icons (`mapsceneicons`, `dump.msi`), animation sets (`animationsets`, `dump.bas`), animation sequences (`sequences`, `dump.seq`), spot effects (`spoteffects`, `dump.spot`), hitsplats (`hitsplats`, `dump.hitmark`), and health bars (`healthbars`, `dump.headbar`) have list/detail pages, search, sorting, pagination, source configs, and incoming references.
-- Map elements, map scene icons, hitsplats, and health bars show available sprite previews in lists, details, and links. Sprite names resolve through the pinned graphic symbols, including quoted names with commas. All graphic component fields remain available in the config table. Morph targets and unambiguous variable conditions link to their configs.
+- Map elements, map scene icons, hitsplats, and health bars show available sprite previews in details and links. Sprite names resolve through the pinned graphic symbols, including quoted names with commas. All graphic component fields remain available in the config table. Morph targets and unambiguous variable conditions link to their configs.
 - NPC animation sets and map elements, scenery animations and map icons, player-domain varbit base variables, achievement/quest variable requirements, and Quick Chat variable placeholders link to the new types. Animation sets link to idle/walk/run sequences, spot effects link to sequences, and sequence held-item overrides link to items. Frame IDs, delays, keyframe ranges, weights, and sound settings retain their raw values and declared types. These pages browse definitions; animation playback and model rendering require separate assets/rendering support.
-- Cursor list/detail pages show graphic previews, with hotspot X/Y coordinates on detail pages. Item, NPC and scenery cursor fields link to cursor records; shared parameters, enum entries and database columns typed as cursors also resolve. Cursor pages show the incoming references.
+- Cursor detail pages show graphic previews and hotspot X/Y coordinates. Item, NPC and scenery cursor fields link to cursor records; shared parameters, enum entries and database columns typed as cursors also resolve. Cursor pages show the incoming references.
 - Large reference groups show 250 entries at a time, with `Show more` to reveal the next batch, so commonly used cursors remain responsive.
 - Links to cursor records show the cursor graphic before the link, including parsed fields, parameter usage tables, enum entries, and references. Graphics are resolved from the small cursor index and load lazily.
 - Links to individual structs, database rows, achievements, enums, quests, and NPCs include Chisel's matching `*-icon.png` markers before the text throughout the viewer, at their native 11×11 size.
@@ -90,7 +130,7 @@ The full dataset requires compression for [GitHub Pages' 1 GB published-site lim
 - Parsed achievement descriptions, category IDs, and sprite previews, resolved from the dump repository's symbol files.
 - Repeated fields, quoted tuple values, and source config text preserved.
 - Original dark table colours, including named and empty records.
-- The `m p s l i` shortcuts appear only on item, achievement, scenery, quest, and struct detail pages. `m` opens MRID for items, MROD for scenery, or the matching Chisel config browser. `p` opens the wiki page, `s` searches its name, `l` uses wiki ID lookup with name fallback, and `i` searches the ID with type context. All links open in a new tab. Other config pages retain available sprite previews without shortcut links.
+- The `p s l b` shortcuts appear only on item, NPC, achievement, scenery, quest, and struct detail pages. Items, NPCs, and scenery also have an `m` shortcut that opens MRID, MRND, or MROD respectively. `p` opens the wiki page, `s` searches its name, `l` uses wiki ID lookup with name fallback, and `b` looks up the ID in the corresponding Wiki Bucket (`item_id`, `npc_id`, `achievement_id`, `object_id`, `quest_id`, or `struct_id`). All links open in a new tab. Other config pages retain available sprite previews without shortcut links.
 
 The `*_params` categories browse native config fields (`name`, `model`, etc.). The text dumps use symbolic field names rather than the numeric opcodes in the original viewer, so these URLs use names, e.g. `index.html?type=item_params&id=name`. Shared `param=…` entries belong to `params`, where their numeric IDs are retained.
 
@@ -104,7 +144,7 @@ Native field types are defined locally in `field_types.py`, checked against the 
 
 Config names come directly from the `[config_name]` headings in the dump files. Numeric IDs come from their `// ID` comments, and shared parameter names and types come from `dump.param`. The importer uses these names to resolve links between configs; it makes no Google Sheets requests and uses no spreadsheet metadata.
 
-## Revision history
+## Legacy retained revision history
 
 The comparison engine is bundled in `history/`; builds and deployment do not depend on a sibling checkout. From the repository root, update history and build in one command:
 

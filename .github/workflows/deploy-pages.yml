@@ -1,13 +1,7 @@
-name: Build and deploy cache viewer
+name: Package and deploy cache viewer
 
 on:
   workflow_dispatch:
-    inputs:
-      dump_ref:
-        description: Cache dump branch, tag, or commit to build
-        required: true
-        default: master
-        type: string
 
 permissions:
   contents: read
@@ -19,16 +13,14 @@ concurrency:
 env:
   # Change this if the viewer lives in a subdirectory of your repository.
   PROJECT_DIR: .
-  DUMP_REF: ${{ inputs.dump_ref || 'master' }}
   PYTHONUNBUFFERED: '1'
 
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 20
     permissions:
-      # Retain validated comparison inputs; bot pushes do not start another run.
-      contents: write
+      contents: read
       pages: read
     steps:
       - name: Check out source
@@ -47,49 +39,67 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: python -m unittest discover -s tests -v
 
-      - name: Refresh revision history
-        id: refresh
-        working-directory: ${{ env.PROJECT_DIR }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PAGES_URL: ${{ steps.pages.outputs.base_url }}
-        run: python -m pipeline.refresh --ref "$DUMP_REF" --pages-url "$PAGES_URL" --github-output "$GITHUB_OUTPUT" --force
-
       - name: Set up Node for frontend checks
-        if: steps.refresh.outputs.build == 'true'
         uses: actions/setup-node@v7.1.0
         with:
           node-version: '24'
 
       - name: Check frontend syntax
-        if: steps.refresh.outputs.build == 'true'
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           node --check frontend/structs.js
+          node --check frontend/runtime.js
+          node --check frontend/runtime-media.js
+          node --check frontend/runtime-worker.mjs
+          node --check frontend/runtime-sources.mjs
+          node --check frontend/runtime-assets.mjs
+          node --check frontend/runtime-cache.mjs
+          node --check frontend/runtime-history.mjs
+          node --check frontend/runtime-counts.mjs
+          node --check frontend/runtime-references.mjs
+          node --check frontend/runtime-configs.mjs
+          node --check frontend/runtime-views.mjs
+          node --check tools/asset_index.mjs
 
-      - name: Build compressed static site
-        if: steps.refresh.outputs.build == 'true'
-        working-directory: ${{ env.PROJECT_DIR }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REVISION: ${{ steps.refresh.outputs.revision }}
-        run: python -m builder.build --ref "$REVISION" --pipeline-state .cache/pipeline/state.json --compress-json
-
-      - name: Test generated site
-        if: steps.refresh.outputs.build == 'true'
+      - name: Build config, sprite and audio reference counts
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          npm install --prefix .cache/frontend-check --no-save --ignore-scripts jsdom@29.1.1
-          node tests/test_frontend.cjs --smoke
+          python -m tools.reference_counts --latest --summary .cache/runtime-metadata/runtime-counts.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from tools.reference_counts import ASSET_PAGES, latest_revision
+          root = Path('.cache/runtime-metadata/reference-counts')
+          pages = json.loads((root / 'index.json').read_text())['snapshots'][latest_revision()]
+          if not ASSET_PAGES <= pages.keys():
+              raise SystemExit('Missing sprite or audio reference counts.')
+          print('Built reference counts:', ', '.join(sorted(ASSET_PAGES)))
+          PY
+
+      - name: Package interface and parser code
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python -m tools.config_index --latest
+          python -m tools.reference_index --latest
+          python -m tools.prepare_views --latest
+          node tools/asset_index.mjs
+          python tools/package_runtime.py
+
+      - name: Test streaming transports and browser parser
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          RS3_TEST_SITE: dist-runtime
+        run: |
+          npm install --prefix .cache/runtime-check --no-save --ignore-scripts pyodide@0.27.7 jsdom@29.1.1 fake-indexeddb@6.2.8
+          node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs
 
       - name: Check published size
-        if: steps.refresh.outputs.build == 'true'
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           python - <<'PY'
           from pathlib import Path
           import os
-          root = Path('dist')
+          root = Path('dist-runtime')
           size = sum(path.stat().st_size for path in root.rglob('*') if path.is_file())
           print(f'Published site: {size:,} bytes ({size / 2**20:.1f} MiB)')
           if size >= 1_000_000_000:
@@ -98,28 +108,13 @@ jobs:
               summary.write(f'Published site size: **{size / 2**20:.1f} MiB**\n')
           PY
 
-      - name: Retain validated revision history
-        if: steps.refresh.outputs.history_changed == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          REVISION: ${{ steps.refresh.outputs.revision }}
-        run: |
-          git add -- "$PROJECT_DIR/history/manifest.json" "$PROJECT_DIR/history/reports"
-          if ! git diff --cached --quiet; then
-            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Update cache history for $REVISION"
-            git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
-          fi
-
       - name: Upload Pages artifact
-        if: steps.refresh.outputs.build == 'true'
         uses: actions/upload-pages-artifact@v5.0.0
         with:
-          path: ${{ env.PROJECT_DIR }}/dist
-    outputs:
-      publish: ${{ steps.refresh.outputs.build }}
+          path: ${{ env.PROJECT_DIR }}/dist-runtime
 
   deploy:
-    if: needs.build.outputs.publish == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15

@@ -1,17 +1,53 @@
 "use strict";
 (() => {
+  // Horizontal overflow creates a scroll container that blocks viewport-sticky
+  // CSS. Move each real header inside its own table, preserving column widths,
+  // horizontal scrolling and a single accessible set of column headings.
+  let headerUpdateQueued = false;
+  function updateTableHeaders() {
+    headerUpdateQueued = false;
+    const tables = [...document.querySelectorAll('table')].filter(table => table.tHead);
+    const geometry = tables.map(table => ({table, head:table.tHead, box:table.getBoundingClientRect(), height:table.tHead.getBoundingClientRect().height}));
+    const positions = new Map();
+    for (const {table, head, box, height} of geometry) {
+      const parent = positions.get(table.parentElement?.closest('table'));
+      const top = parent ? Math.max(0, parent.bottom) : 0;
+      const offset = Math.max(0, Math.min(top-box.top, box.height-height));
+      positions.set(table, {bottom:box.top+offset+height});
+      const transform = offset ? `translateY(${offset}px)` : '';
+      if (head.style.transform !== transform) head.style.transform = transform;
+    }
+  }
+  function scheduleTableHeaders() {
+    if (headerUpdateQueued) return;
+    headerUpdateQueued = true;
+    if (window.requestAnimationFrame) window.requestAnimationFrame(updateTableHeaders);
+    else window.setTimeout(updateTableHeaders, 16);
+  }
+  window.addEventListener('scroll', scheduleTableHeaders, {capture:true, passive:true});
+  window.addEventListener('resize', scheduleTableHeaders);
+  document.addEventListener('toggle', scheduleTableHeaders, true);
+  new MutationObserver(scheduleTableHeaders).observe(document.body, {childList:true, subtree:true});
+  if (typeof ResizeObserver === 'function') new ResizeObserver(scheduleTableHeaders).observe(document.body);
+  function renderPage() {
   const types = ['params', 'achievement_params', 'achievements', 'cursor_params', 'cursors', 'dbtables', 'dbrows', 'idkit_params', 'idkits', 'inv_params', 'invs', 'item_params', 'items', 'npc_params', 'npcs', 'scenery_params', 'scenery', 'structs', 'enums', 'quest_params', 'quests', 'quickchatcategories', 'quickchatphrases', 'varplayerbit_params', 'varplayerbits', 'varplayers', 'mapelements', 'mapsceneicons', 'animationsets', 'sequences', 'spoteffects', 'hitsplats', 'healthbars', 'models', 'categories', 'stats'];
   const lookupTypes = {models:'model',categories:'category',stats:'stat'};
   const extraConfigTypes = {varplayers:'varp',mapelements:'mel',mapsceneicons:'msi',animationsets:'bas',sequences:'seq',spoteffects:'spot',hitsplats:'hitmark',healthbars:'headbar'};
-  const previewPages = ['cursors','mapelements','mapsceneicons','hitsplats','healthbars'];
   const fieldPages = {achievements:'achievement_params',idkits:'idkit_params',invs:'inv_params',items:'item_params',npcs:'npc_params',quests:'quest_params',varplayerbits:'varplayerbit_params',scenery:'scenery_params',cursors:'cursor_params'};
   const configTypes = {params:'param',achievements:'achievement',dbtables:'dbtable',dbrows:'dbrow',idkits:'idkit',invs:'inv',items:'item',npcs:'npc',structs:'struct',enums:'enum',quests:'quest',varplayerbits:'varbit',scenery:'object',cursors:'cursor',quickchatcategories:'quickchatcat',quickchatphrases:'quickchatphrase'};
   const typeLabels = {params:'CS2 parameters',achievement_params:'Achievement fields',achievements:'Achievements',dbtables:'Database tables',dbrows:'Database rows',idkit_params:'Identity kit fields',idkits:'Identity kits',inv_params:'Inventory fields',invs:'Inventories',item_params:'Item fields',items:'Items',npc_params:'NPC fields',npcs:'NPCs',structs:'Structs',enums:'Enums',quest_params:'Quest fields',quests:'Quests',varplayerbit_params:'Varbit fields',varplayerbits:'Varbits',scenery:'Scenery',scenery_params:'Scenery fields',cursors:'Cursors',cursor_params:'Cursor fields',quickchatcategories:'Quick Chat categories',quickchatphrases:'Quick Chat phrases'};
   Object.assign(configTypes, extraConfigTypes, lookupTypes);
   Object.assign(typeLabels, {varplayers:'Player variables',mapelements:'Map elements',mapsceneicons:'Map scene icons',animationsets:'Animation sets',sequences:'Animation sequences',spoteffects:'Spot effects',hitsplats:'Hitsplats',healthbars:'Health bars'});
   Object.assign(typeLabels, {models:'Models',categories:'Categories',stats:'Stats'});
+  const assetTypes = window.Rs3Runtime ? (window.Rs3Media?.types ?? []) : [];
+  const browseTypes = [...types, ...assetTypes];
+  Object.assign(typeLabels, {sprites:'Sprites',sounds:'Sounds',music:'Music',jingles:'Jingles'});
   const isCs2Param = row => row.kind === 'param' || row.param !== undefined;
-  const main = document.getElementById('main');
+  const previousMain = document.getElementById('main');
+  const main = previousMain.cloneNode(false); previousMain.replaceWith(main);
+  main.textContent = 'Loading cache data…';
+  const viewToken = window.Rs3Runtime?.beginView?.();
+  const navigate = value => window.Rs3Runtime?.go ? window.Rs3Runtime.go(value) : (location.href = value);
   const query = new URLSearchParams(location.search);
   const page = query.get('type');
   const id = query.get('id');
@@ -109,27 +145,33 @@
     return target;
   }
   function navigation() {
+    const compareLabels = (a, b) => collator.compare(typeLabels[a], typeLabels[b]);
     const select = el('select', null, {id:'config-type', 'aria-label':'Browse config type'});
     select.append(el('option', 'Choose a config type', {value:''}));
     for (const [label, isField] of [['Game configs',false],['Parameters and fields',true]]) {
       const group = el('optgroup', null, {label});
-      for (const type of types.filter(type => (type === 'params' || type.endsWith('_params')) === isField)) group.append(el('option', typeLabels[type], {value:type}));
+      for (const type of types.filter(type => (type === 'params' || type.endsWith('_params')) === isField).sort(compareLabels)) group.append(el('option', typeLabels[type], {value:type}));
       select.append(group);
     }
-    select.value = types.includes(page) ? page : '';
-    select.onchange = () => { location.href = select.value ? url(select.value) : 'index.html'; };
+    if (assetTypes.length) {
+      const group = el('optgroup', null, {label:'Cache assets'});
+      for (const type of [...assetTypes].sort(compareLabels)) group.append(el('option', typeLabels[type], {value:type}));
+      select.append(group);
+    }
+    select.value = browseTypes.includes(page) ? page : '';
+    select.onchange = () => navigate(select.value ? url(select.value) : 'index.html');
     const controls = document.getElementById('nav');
     controls.append(el('label', 'Browse', {for:'config-type'}), select);
-    if (types.includes(page) && id !== null) {
+    if (browseTypes.includes(page) && id !== null) {
       const browse = link(page, undefined, 'Browse all');
       browse.className = 'browse-all';
       browse.setAttribute('aria-label', `Browse all ${typeLabels[page].toLowerCase()}`);
       controls.append(browse);
     }
-    if (!types.includes(page)) return;
+    if (!browseTypes.includes(page)) return;
     const breadcrumbs = document.getElementById('breadcrumbs');
     const trail = el('ol');
-    const home = el('li'); home.append(el('a', 'Config index', {href:'index.html'})); trail.append(home);
+    const home = el('li'); home.append(el('a', 'Browse configs', {href:'index.html'})); trail.append(home);
     const collection = el('li');
     if (id === null) collection.append(el('span', typeLabels[page], {'aria-current':'page'}));
     else collection.append(link(page, undefined, typeLabels[page]));
@@ -172,7 +214,7 @@
     const sourceDump = quickchat || Object.hasOwn(extraConfigTypes, owner);
     const lookupQuery = new URLSearchParams({q:`${Math.max(0,Number(id) - 15)}-${Number(id) + 15}`,h:id});
     const chisel = sourceDump ? `https://github.com/${manifest.repository}/blob/${manifest.revision}/config/dump.${configType}` : tool ? `https://chisel.weirdgloop.org/gazproj/${tool}?${lookupQuery}` : owner === 'cursors' ? cursorTarget : owner === 'scenery' ? 'https://chisel.weirdgloop.org/gazproj/mrod' : `https://chisel.weirdgloop.org/structs_rs3/${fieldPage ? 'index.html?' + new URLSearchParams({type:page}) : url(page,id)}`;
-    const bucket = {items:'item_id',npcs:'npc_id',quests:'quest_id'}[page];
+    const bucket = {items:'item_id',npcs:'npc_id',achievements:'achievement_id',scenery:'object_id',quests:'quest_id',structs:'struct_id'}[page];
     const idSearch = bucket ? wiki + 'Special:Bucket?' + new URLSearchParams({bucket,select:'*',where:`{"id",${Number(id)}}`}) : search(`${typeLabel} "${id}"`);
     const targets = [
       ['m', chisel, sourceDump ? 'Open source config dump' : tool ? `Lookup this ID in ${tool.toUpperCase()}` : owner === 'cursors' ? cursorGraphic ? 'Open cursor graphic' : 'Open cursor config dump' : owner === 'scenery' ? 'Browse scenery in MROD' : fieldPage ? 'Browse this field type in Chisel' : 'Open this config in Chisel'],
@@ -188,6 +230,8 @@
     return shortcuts;
   }
   async function json(path, allowMissing = false) {
+    if (window.Rs3Runtime && path.startsWith('data/')) return window.Rs3Runtime.json(path);
+    if (window.Rs3Runtime && path === 'key_labels.json') return window.Rs3Runtime.asset(path, async () => { const response = await fetch(path); if (!response.ok) throw Error('Could not load field labels.'); return response.json(); });
     const compressed = manifest?.compression === 'gzip' && path.startsWith('data/') && path !== 'data/manifest.json';
     const target = compressed ? path + '.gz' : path;
     const response = await fetch(target);
@@ -224,11 +268,14 @@
       const span = el('span', null, {class:'graphic-value'});
       const image = el('img', null, {src:value.src, alt:value.text, loading:'lazy'});
       image.onerror = () => { image.hidden = true; };
-      span.append(image, el('span', value.text, {class:'muted'}));
+      if (manifest.runtime && value.src?.startsWith('runtime-sprite:')) {
+        const target = link('sprites', value.src.slice(15), ''); target.append(image); span.append(target);
+      } else span.append(image);
+      span.append(el('span', value.text, {class:'muted'}));
       return span;
     }
     if (value.type) {
-      const preview = value.type === 'items' ? `https://chisel.weirdgloop.org/gazproj/icons/png/${value.id}.png` : value.type === 'cursors' ? cursorPreviews.get(Number(value.id)) : value.preview?.kind === 'image' ? value.preview.src : null;
+      const preview = value.type === 'items' ? `https://chisel.weirdgloop.org/gazproj/icons/png/${value.id}.png` : value.type === 'cursors' ? cursorPreviews.get(Number(value.id)) || value.preview?.src : value.preview?.kind === 'image' ? value.preview.src : null;
       const target = link(value.type, value.id, `${value.id}: ${value.text}`, !preview);
       if (preview) {
         const span = el('span',null,{class:value.type === 'items' ? 'stock-parsed-item' : value.type === 'cursors' ? 'cursor-reference' : 'config-reference'});
@@ -376,29 +423,64 @@
     heading('RuneScape 3 cache configs');
     main.append(el('p', 'Browse config definitions, typed values, and references.'));
     const list = el('ul', null, {class: 'categories'});
-    for (const type of types) {
+    const counts = [];
+    for (const type of [...browseTypes].sort(collator.compare)) {
       const item = el('li');
-      item.append(link(type, undefined, type), el('span', number(manifest.counts[type] ?? 0)));
+      const count = el('span', manifest.counts[type] === undefined && manifest.runtime ? 'Loading…' : number(manifest.counts[type] ?? 0));
+      item.append(link(type, undefined, assetTypes.includes(type) ? typeLabels[type].toLowerCase() : type), count);
       list.append(item);
+      if (manifest.runtime && manifest.counts[type] === undefined) counts.push({type, count});
     }
     main.append(list);
+    // Keep the index usable while counts arrive; limit cold source reads.
+    let next = 0;
+    async function loadCounts() {
+      while (main.isConnected && next < counts.length) {
+        const {type, count} = counts[next++];
+        try { const value = await window.Rs3Runtime.count(type); manifest.counts[type] = value; count.textContent = number(value); }
+        catch (error) { count.textContent = 'Unavailable'; count.title = error.message; }
+      }
+    }
+    if (counts.length) void Promise.all([loadCounts(), loadCounts()]);
   }
   async function listing() {
     heading(typeLabels[page]);
     const lookup = Object.hasOwn(lookupTypes, page);
     const rows = await json(`data/${page}/index.json`);
+    if (!main.isConnected) return;
     const toolbar = el('form', null, {class: 'toolbar', role: 'search'});
     const search = el('input', null, {type: 'search', placeholder: 'Search ID, name or value', 'aria-label': 'Search configs', value: query.get('q') || ''});
     const filter = el('select', null, {'aria-label': 'Filter records'});
     for (const [value, text] of [['all', 'All records'], ['named', 'Named records'], ['empty', 'Empty records'], ['referenced', 'Referenced records']]) {
-      if (!lookup || value !== 'empty') filter.append(el('option', text, {value}));
+      if (!lookup || value !== 'empty') {
+        const option = el('option', text, {value});
+        if (value === 'referenced' && rows.some(row => row.refs == null)) option.disabled = true;
+        filter.append(option);
+      }
     }
     filter.value = query.get('filter') || 'all';
-    if (!filter.value) filter.value = 'all';
+    if (!filter.value || filter.selectedOptions[0]?.disabled) filter.value = 'all';
     const jump = el('input', null, {type: page.endsWith('_params') ? 'text' : 'number', min: '0', placeholder: page.endsWith('_params') ? 'Field name' : 'ID', 'aria-label': 'Go to ID', style: 'width:140px'});
     const go = el('button', 'Go to ID', {type: 'submit'});
     toolbar.append(search, filter, jump, go);
-    toolbar.addEventListener('submit', e => { e.preventDefault(); if (jump.value !== '') location.href = url(page, jump.value); });
+    const historical = el('input', null, {type:'checkbox'});
+    if (manifest.runtime && window.Rs3Runtime.configTypes[page]) {
+      const label = el('label'); label.append(historical, document.createTextNode(' Include historical IDs')); toolbar.append(label);
+      let loaded = false;
+      historical.onchange = async () => {
+        if (historical.checked && !loaded) {
+          historical.disabled = true;
+          try {
+            const present = new Set(rows.map(row => Number(row.id)));
+            for (const id of await window.Rs3Runtime.historicalIds(page)) if (!present.has(id)) rows.push({id, name:`${window.Rs3Runtime.configTypes[page]}_${id}`, size:null, refs:null, historicalOnly:true});
+            loaded = true;
+          } catch (error) { historical.checked = false; main.append(el('p',error.message,{class:'error',role:'alert'})); }
+          finally { historical.disabled = false; }
+        }
+        offset = 0; render();
+      };
+    }
+    toolbar.addEventListener('submit', e => { e.preventDefault(); if (jump.value !== '') navigate(url(page, jump.value)); });
     main.append(toolbar);
     const legend = el('p', null, {class: 'legend muted'});
     legend.append(el('span', 'Named', {class: 'named'}));
@@ -407,7 +489,6 @@
     const headers = lookup ? ['id', 'name', 'refs'] : ['id', 'name', 'size', 'refs'];
     const quickchat = ['quickchatcategories','quickchatphrases'].includes(page);
     if (quickchat) headers.splice(2, 0, 'display');
-    if (previewPages.includes(page)) headers.splice(1,0,'preview');
     if (page === 'enums') headers.splice(3, 0, 'keyType', 'valType');
     if (page === 'params' || page.endsWith('_params')) headers.splice(1, 0, 'type');
     if (page.endsWith('_params')) headers.push('example');
@@ -425,7 +506,7 @@
     const isNamed = r => !/^(param|struct|enum|obj|npc|loc|cursor|inv|quest|idk|idkit|dbrow|dbtable|varbit|achievement|chatcat|chatphrase|varplayer|mel|msi|bas|seq|spotanim|hitmark|headbar|model|category|stat)_\d+$/.test(r.name);
     function render() {
       const needle = search.value.trim().toLowerCase();
-      const filtered = rows.filter(r => (!needle || [r.id, r.name, r.display, r.type, r.example].some(v => String(v ?? '').toLowerCase().includes(needle))) && (filter.value === 'all' || filter.value === 'named' && isNamed(r) || filter.value === 'empty' && r.size === 0 || filter.value === 'referenced' && r.refs > 0));
+      const filtered = rows.filter(r => (!r.historicalOnly || historical.checked) && (!needle || [r.id, r.name, r.display, r.type, r.example].some(v => String(v ?? '').toLowerCase().includes(needle))) && (filter.value === 'all' || filter.value === 'named' && isNamed(r) || filter.value === 'empty' && r.size === 0 || filter.value === 'referenced' && r.refs > 0));
       filtered.sort((a, b) => direction * (typeof a[sort] === 'number' ? a[sort] - b[sort] : collator.compare(String(a[sort] ?? ''), String(b[sort] ?? ''))));
       const limit = Number(count.value);
       offset = Math.min(offset, Math.max(0, Math.ceil(filtered.length / limit) - 1) * limit);
@@ -435,17 +516,13 @@
         for (const key of headers) {
           const cell = el('td', null, {class: ['id','size','refs'].includes(key) ? 'numeric' : ''});
           if (key === 'id') cell.append(link(page, record.id));
-          else if (key === 'preview') {
-            if (record.preview?.kind === 'image') {
-              const previewLink = link(page,record.id,'');
-              previewLink.setAttribute('aria-label',`Open ${page === 'cursors' ? 'cursor' : typeLabels[page]} ${record.id}`);
-              const icon = el('img',null,{class:page === 'cursors' ? 'cursor-preview' : 'config-preview',src:record.preview.src,alt:record.name,width:'32',height:'32',loading:'lazy'});
-              icon.onerror = () => { previewLink.hidden = true; };
-              previewLink.append(icon); cell.append(previewLink);
-            } else cell.textContent = record.preview?.text || '';
+          else if (key === 'refs' && record.refs == null) {
+            cell.textContent = record.historicalOnly ? '—' : 'Unavailable';
+            cell.title = record.historicalOnly ? 'This record is absent from the current cache.' : record.refsError || 'Reference counts are unavailable for this snapshot.';
           }
           else cell.textContent = record[key] ?? '';
           if (key === 'name' && !quickchat && record.display && record.display !== record.name) cell.append(el('br'), el('span', record.display, {class: 'muted'}));
+          if (key === 'name' && record.historicalOnly) cell.append(el('br'), el('span', 'Absent from latest cache', {class:'muted'}));
           row.append(cell);
         }
         fragment.append(row);
@@ -462,7 +539,6 @@
       history.replaceState(null, '', `?${q}`);
     }
     for (const [i, key] of headers.entries()) {
-      if (key === 'preview') continue;
       const title = key === 'display' && quickchat ? page === 'quickchatphrases' ? 'Phrase' : 'Description' : key;
       const button = el('button', title, {type: 'button', 'aria-label': `Sort by ${title}`});
       button.onclick = () => { direction = sort === key ? -direction : 1; sort = key; render(); };
@@ -474,6 +550,7 @@
     render();
   }
   async function configHistory() {
+    if (manifest.runtime) return null;
     const info = manifest.history;
     if (!info || page.endsWith('_params') || Object.hasOwn(lookupTypes, page)) return null;
     const chunk = Math.floor(Number(id) / info.chunkSize);
@@ -496,9 +573,9 @@
     return {id:identifier,name};
   }
   async function loadHistoryLabels(entry) {
-    if (!entry?.events.some(event => event.fields.some(field => historyParameter(field)))) return;
+    if (!entry?.events.some(event => event.fields.some(field => historyParameter(field)?.id != null))) return;
     if (!parameterNames) {
-      const definitions = await json('data/params/index.json');
+      const definitions = manifest.runtime ? await window.Rs3Runtime.asset('parameter-names', () => json('data/params/index.json')) : await json('data/params/index.json');
       parameterNames = new Map(definitions.map(param => [Number(param.id),param.name]));
     }
   }
@@ -638,14 +715,13 @@
     for (const [index,side] of ['removed','added'].entries()) lines[index].forEach((line,i) => highlightHistoryValue(line,changes[side][i],side));
     return cells;
   }
-  function appendHistory(entry) {
-    const info = manifest.history;
+  function appendHistory(entry, info = manifest.history, target = main) {
     if (!info?.types.includes(page)) return;
     const events = entry?.events || [];
-    main.append(el('h2', `History (${number(events.length)})`, {id:'history'}));
-    main.append(el('p', `Available comparisons: ${info.from} to ${info.through}. This is not a complete history of the cache.`, {class:'muted'}));
+    target.append(el('h2', `History (${number(events.length)})`, {id:'history'}));
+    target.append(el('p', info.coverageText || `Available comparisons: ${info.from} to ${info.through}. This is not a complete history of the cache.`, {class:'muted'}));
     if (!events.length) {
-      main.append(el('p', 'No changes recorded in the imported comparisons.', {class:'muted'}));
+      target.append(el('p', info.emptyMessage || 'No changes recorded in the imported comparisons.', {class:'muted'}));
       return;
     }
     let mode = 'raw';
@@ -660,10 +736,10 @@
       label.append(input,document.createTextNode(value === 'raw' ? ' Raw' : ' Parsed'));
       format.append(label);
     }
-    main.append(format);
+    target.append(format);
     const legend = el('p', null, {class:'history-legend'});
     legend.append(el('span', 'Removed text', {class:'history-diff-removed'}), document.createTextNode(' · '), el('span', 'Added text', {class:'history-diff-added'}));
-    main.append(legend);
+    target.append(legend);
     for (const event of [...events].reverse()) {
       const report = info.reports[event.report];
       const disclosure = el('details', null, {class:'history-entry'});
@@ -706,8 +782,39 @@
         showMore(); disclosure.append(view.wrapper, more);
       }
       disclosure.addEventListener('toggle', () => { if (disclosure.open) render(); });
-      main.append(disclosure);
+      target.append(disclosure);
     }
+  }
+  async function streamedHistory(entry, info, target) {
+    await loadHistoryLabels(entry);
+    appendHistory(entry, info, target);
+  }
+  function appendReferences(references, target, complete = true) {
+    target.append(el('h2', `References (${number(references.length)})`));
+    if (references.length) {
+      const groups = new Map();
+      for (const ref of references) { if (!groups.has(ref.type)) groups.set(ref.type, []); groups.get(ref.type).push(ref); }
+      for (const [type, refs] of groups) {
+        const disclosure = el('details'); disclosure.open = groups.size === 1;
+        disclosure.append(el('summary', `${type} (${number(refs.length)})`));
+        const list = el('ul', null, {class: 'reference-list'});
+        const more = el('button','Show more references',{type:'button'});
+        let shown = 0;
+        function showMoreReferences() {
+          const fragment = document.createDocumentFragment();
+          for (const ref of refs.slice(shown,shown+250)) { const li = el('li'); li.append(parsed(ref)); fragment.append(li); }
+          shown = Math.min(shown+250,refs.length); list.append(fragment);
+          more.hidden = shown === refs.length;
+          more.textContent = `Show more (${number(refs.length-shown)} remaining)`;
+          more.setAttribute('aria-label',`Show more ${type} references, ${number(refs.length-shown)} remaining`);
+        }
+        more.onclick = showMoreReferences;
+        showMoreReferences();
+        disclosure.append(list);
+        if (refs.length > 250) disclosure.append(more);
+        target.append(disclosure);
+      }
+    } else target.append(el('p', complete ? 'No references found in the imported config types.' : 'Checking incoming references…', {class: 'muted'}));
   }
   async function detail() {
     const nativeField = page.endsWith('_params');
@@ -717,8 +824,15 @@
       configHistory(),
     ]);
     await loadHistoryLabels(past);
+    if (!main.isConnected) return;
     const data = chunk?.[nativeField ? id : Number(id)];
     if (!data) {
+      if (manifest.runtime && !nativeField) {
+        heading(`${page.toUpperCase()} #${id}`);
+        main.append(el('p', 'This config is not present in the latest published dump.'));
+        await window.Rs3Runtime.historyInto(page, id, main, streamedHistory);
+        return;
+      }
       if (!past) throw new Error(`Could not find ${page} #${id}.`);
       heading(`${page.toUpperCase()} #${id}${past.name ? ': ' + past.name : ''}`);
       main.append(el('p', 'This config is not present in the current dump.'));
@@ -739,13 +853,15 @@
     if (data.param !== undefined) main.append(link('params', data.param, 'Parameter definition'));
     if (data.display && data.display !== data.name) main.append(el('p', data.display));
     main.append(configShortcuts(data), pageMetadata);
-    function appendRows(rows, label) {
+    function appendRows(rows, label, target = main, paging = nativeField ? data.rowPaging : null) {
+      const total = paging?.total ?? rows.length, pages = new Map([[0, rows]]);
+      let currentRows = rows, pageRequest = 0;
       const shared = [];
       if (page !== 'invs' && rows.length && !rows.every(isCs2Param)) {
         const firstName = String(rows[0].key_name ?? rows[0].key);
         const firstType = rows[0].type || 'unknown';
         if (rows.every(row => String(row.key_name ?? row.key) === firstName)) shared.push({key:'key_name', label:'Key name', value:readableKey(rows[0]), title:`Dump key: ${firstName}`});
-        if (rows.every(row => (row.type || 'unknown') === firstType)) shared.push({key:'type', label:'Type', value:firstType});
+        if ((!paging || paging.types.length <= 1) && rows.every(row => (row.type || 'unknown') === firstType)) shared.push({key:'type', label:'Type', value:firstType});
       }
       const headers = ['raw_key', 'key_name', 'raw_val', 'type', 'parsed_val'].filter(key => !shared.some(entry => entry.key === key));
       const view = table(headers);
@@ -769,10 +885,12 @@
           if (entry.key === 'type' && definitions.some(row => row.key === (page === 'enums' ? 'outputtype' : 'type') && row.raw === entry.value)) continue;
           const pair = el('div', null, {'data-column':entry.key});
           pair.append(el('dt', entry.label), el('dd', entry.value, entry.title ? {title:entry.title} : {}));
-          if (entry.key === 'key_name') summary.prepend(pair);
+          const existing = [...summary.children].find(child => child.dataset.column === entry.key);
+          if (existing) existing.replaceWith(pair);
+          else if (entry.key === 'key_name') summary.prepend(pair);
           else summary.append(pair);
         }
-        if (summary !== pageMetadata) main.append(summary);
+        if (summary !== pageMetadata) target.append(summary);
       }
       let offset = 0;
       const controls = el('div', null, {class: 'pagination'});
@@ -781,7 +899,7 @@
       const status = el('span', '', {role: 'status'});
       function render() {
         view.body.replaceChildren();
-        for (const row of rows.slice(offset, offset + 250)) {
+        for (const row of paging ? currentRows : rows.slice(offset, offset + 250)) {
           const tr = view.body.insertRow();
           const keyCell = tr.insertCell();
           keyCell.dataset.column = 'raw_key';
@@ -814,14 +932,31 @@
             (row.parsed || []).forEach((value, i) => { if (i) valueCell.append(document.createTextNode(', ')); valueCell.append(parsed(value)); });
           }
         }
-        status.textContent = `${number(offset + 1)}–${number(Math.min(offset + 250, rows.length))} of ${number(rows.length)} ${label}`;
-        previous.disabled = offset === 0; next.disabled = offset + 250 >= rows.length;
+        status.textContent = `${number(offset + 1)}–${number(Math.min(offset + 250, total))} of ${number(total)} ${label}`;
+        previous.disabled = offset === 0; next.disabled = offset + 250 >= total;
       }
-      previous.onclick = () => { offset -= 250; render(); }; next.onclick = () => { offset += 250; render(); };
+      const errors = el('div');
+      async function showPage(at) {
+        const token = ++pageRequest;
+        errors.replaceChildren();previous.disabled = next.disabled = true;
+        try {
+          if (paging) {
+            const number = Math.floor(at / 250);
+            if (!pages.has(number)) pages.set(number, window.Rs3Runtime.rowPage(paging, number).catch(error => { pages.delete(number); throw error; }));
+            const loaded = await pages.get(number);
+            if (token !== pageRequest || !target.isConnected) return;
+            currentRows = loaded;
+          }
+          offset = at;render();
+        } catch (error) {
+          if (token === pageRequest && target.isConnected) { render();window.Rs3Runtime.errorBox(errors,error,()=>showPage(at)); }
+        }
+      }
+      previous.onclick = () => showPage(offset - 250);next.onclick = () => showPage(offset + 250);
       controls.append(previous, status, next);
-      if (rows.length > 250) main.append(controls);
-      else main.append(el('p', `${number(rows.length)} ${label}`, {class:'muted'}));
-      main.append(view.wrapper); render();
+      if (total > 250) target.append(controls);
+      else target.append(el('p', `${number(total)} ${label}`, {class:'muted'}));
+      target.append(view.wrapper, errors); render();
     }
     if (fieldPages[page] || ['mapelements','sequences'].includes(page)) {
       let fields = data.rows.filter(row => !isCs2Param(row));
@@ -844,33 +979,28 @@
     } else if (data.rows.length) appendRows(data.rows, nativeField ? 'uses' : 'fields');
     else if (!Object.hasOwn(lookupTypes, page)) main.append(el('p', 'This config has no explicit fields.'));
     if (data.uses?.length) { main.append(el('h2', `Parameter uses (${number(data.uses.length)})`)); appendRows(data.uses, 'uses'); }
+    const usesSection = manifest.runtime && data.referencesPending && page === 'params' ? el('section') : null;
+    if (usesSection) {
+      usesSection.append(el('h2', 'Parameter uses'), el('p', 'Loading parameter uses…', {class:'muted', role:'status'}));
+      main.append(usesSection);
+    }
     if (page === 'dbtables') await databaseRows(data);
     appendHistory(past);
-    main.append(el('h2', `References (${number(data.references.length)})`));
-    if (data.references.length) {
-      const groups = new Map();
-      for (const ref of data.references) { if (!groups.has(ref.type)) groups.set(ref.type, []); groups.get(ref.type).push(ref); }
-      for (const [type, refs] of groups) {
-        const disclosure = el('details'); disclosure.open = groups.size === 1;
-        disclosure.append(el('summary', `${type} (${number(refs.length)})`));
-        const list = el('ul', null, {class: 'reference-list'});
-        const more = el('button','Show more references',{type:'button'});
-        let shown = 0;
-        function showMoreReferences() {
-          const fragment = document.createDocumentFragment();
-          for (const ref of refs.slice(shown,shown+250)) { const li = el('li'); li.append(parsed(ref)); fragment.append(li); }
-          shown = Math.min(shown+250,refs.length); list.append(fragment);
-          more.hidden = shown === refs.length;
-          more.textContent = `Show more (${number(refs.length-shown)} remaining)`;
-          more.setAttribute('aria-label',`Show more ${type} references, ${number(refs.length-shown)} remaining`);
+    if (manifest.runtime && !nativeField) {
+      const history = el('section'); main.append(history);
+      void window.Rs3Runtime.historyInto(page, id, history, streamedHistory);
+    }
+    if (manifest.runtime && (data.referencesPending || nativeField)) {
+      const referenceSection = el('section'); main.append(referenceSection);
+      void window.Rs3Runtime.references(page, id, referenceSection, (result, target) => {
+        target.replaceChildren();
+        appendReferences(result.references, target, result.complete);
+        if (page === 'params' && (result.uses.length || result.complete)) {
+          usesSection.replaceChildren(el('h2', `Parameter uses (${number(result.usesPaging?.total ?? result.uses.length)})`));
+          if (result.uses.length) appendRows(result.uses, 'uses', usesSection, result.usesPaging);
         }
-        more.onclick = showMoreReferences;
-        showMoreReferences();
-        disclosure.append(list);
-        if (refs.length > 250) disclosure.append(more);
-        main.append(disclosure);
-      }
-    } else main.append(el('p', 'No references found in the imported config types.', {class: 'muted'}));
+      });
+    } else appendReferences(data.references, main);
     if (data.source) {
       const source = el('details'); source.append(el('summary', 'Source config'), el('pre', data.source)); main.append(source);
     }
@@ -879,20 +1009,29 @@
     try {
       let cursors;
       manifest = await json('data/manifest.json');
-      [keyLabels, cursors] = await Promise.all([json('key_labels.json'), json('data/cursors/index.json')]);
+      [keyLabels, cursors] = await Promise.all([json('key_labels.json'), manifest.runtime ? Promise.resolve([]) : json('data/cursors/index.json')]);
       cursorPreviews = new Map(cursors.filter(cursor => cursor.preview?.kind === 'image').map(cursor => [Number(cursor.id),cursor.preview.src]));
+      if (window.Rs3Runtime?.isCurrent && !window.Rs3Runtime.isCurrent(viewToken)) return;
       main.replaceChildren();
+      document.getElementById('nav').replaceChildren();
+      document.getElementById('breadcrumbs').hidden = true;
+      document.getElementById('provenance').replaceChildren();
       navigation();
       const footer = document.getElementById('provenance');
-      footer.append(document.createTextNode('Cache dumps: '), el('a', manifest.repository, {href: `https://github.com/${manifest.repository}/tree/${manifest.revision}/config`}), document.createTextNode(` · ${manifest.local ? 'Local input' : 'Commit ' + manifest.revision.slice(0, 12)} · Built ${new Date(manifest.built).toLocaleDateString('en-GB')}`));
+      footer.append(document.createTextNode('Cache dumps: '), el('a', manifest.repository, {href: `https://github.com/${manifest.repository}/tree/${manifest.revision}/config`}), document.createTextNode(manifest.runtime ? ` · Latest published cache #${manifest.cache} · ${manifest.date} · ${manifest.revision.slice(0, 12)}` : ` · ${manifest.local ? 'Local input' : 'Commit ' + manifest.revision.slice(0, 12)} · Built ${new Date(manifest.built).toLocaleDateString('en-GB')}`));
       if (!page) indexPage();
+      else if (manifest.runtime && window.Rs3Media.types.includes(page)) await window.Rs3Media.render(page, id, main, appendReferences);
       else if (!types.includes(page)) throw new Error(`Unknown config type: ${page}`);
       else if (id === null) await listing();
       else await detail();
     } catch (error) {
       main.replaceChildren(el('h1', 'Could not load cache data'), el('p', error.message, {class: 'error'}));
-      main.append(el('p', location.protocol === 'file:' ? 'Open the viewer over HTTP: run python tools/serve.py after python -m builder.build.' : 'Build or refresh the data with python -m builder.build, then run python tools/serve.py.'), el('a', 'Back to config index', {href: 'index.html'}));
+      main.append(el('p', manifest?.runtime || window.Rs3Runtime ? 'Check the connection to the upstream cache services, then reload to retry.' : location.protocol === 'file:' ? 'Open the viewer over HTTP: run python tools/serve.py after python -m builder.build.' : 'Build or refresh the data with python -m builder.build, then run python tools/serve.py.'), el('a', 'Back to configs', {href: 'index.html'}));
     }
   }
   return start();
+  }
+  window.Rs3Render = renderPage;
+  window.Rs3Runtime?.installNavigation?.(renderPage);
+  return renderPage();
 })();

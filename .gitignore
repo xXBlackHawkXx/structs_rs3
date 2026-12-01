@@ -1,6 +1,14 @@
 # Generated site and local download/test caches
 /dist/
+/dist-runtime/
 /.cache/
+
+# Legacy locations for generated runtime metadata
+/frontend/config-index/
+/frontend/prepared-views/
+/frontend/reference-counts/
+/frontend/reference-index/
+/frontend/runtime-counts.json
 
 # Legacy reference material and local cache dump inputs
 /reference/
