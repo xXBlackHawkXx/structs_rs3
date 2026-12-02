@@ -79,7 +79,7 @@ async function open(query,options={}){
   w.fetch=async url=>{requests.push(url);return Response.json(JSON.parse(fs.readFileSync(path.join(frontend,'key_labels.json'),'utf8')));};
   const data={id:623,name:'altar_unlock',display:'',size:1,rows:[{key:'cost',key_name:'cost',raw:'500',type:'int',parsed:[{text:'500'}]}],references:[],referencesPending:true,source:'// 623\n[altar_unlock]\ncost=500'};
   const parameter={id:0,name:'stabattack',display:'',rows:[{key:'type',raw:'int',parsed:[{text:'int'}]},{key:'default',raw:'0',parsed:[{text:'0'}]}],references:[],referencesPending:true,source:'// 0\n[stabattack]\ntype=int\ndefault=0'};
-  const canvasRenders=[],revoked=[],spriteRequests=[],historyRequests=[],spriteReferenceRequests=[],assetReferenceRequests=[];let spriteLoads=0;
+  const canvasRenders=[],downloads=[],revoked=[],spriteRequests=[],historyRequests=[],spriteReferenceRequests=[],assetReferenceRequests=[];let spriteLoads=0;
   if(options.observers)w.IntersectionObserver=class{
     constructor(callback,settings){this.callback=callback;this.settings=settings;this.targets=new Set();options.observers.push(this);}
     observe(target){this.targets.add(target);}unobserve(target){this.targets.delete(target);}disconnect(){this.targets.clear();}
@@ -90,6 +90,7 @@ async function open(query,options={}){
     w.ImageData=class{constructor(data,width,height){this.data=data;this.width=width;this.height=height;}};
     w.HTMLCanvasElement.prototype.getContext=function(){return{putImageData:(data,x,y)=>canvasRenders.push({width:this.width,height:this.height,data,x,y})};};
     w.HTMLCanvasElement.prototype.toBlob=function(callback){callback(new w.Blob(['sprite']));};
+    w.HTMLAnchorElement.prototype.click=function(){downloads.push({url:this.href,filename:this.download});};
     let serial=0;w.URL.createObjectURL=()=>`blob:sprite-${++serial}`;w.URL.revokeObjectURL=url=>revoked.push(url);
   }
   let updateReferences;
@@ -117,7 +118,7 @@ async function open(query,options={}){
   w.importSearch=()=>import(pathToFileURL(path.join(frontend,'search.mjs')).href);
   w.importChanges=async()=>{const {renderChanges}=await import(pathToFileURL(path.join(frontend,'changes.mjs')).href);return{renderChanges:context=>renderChanges({...context,data:options.changes})};};
   await w.eval(fs.readFileSync(path.join(frontend,'structs.js'),'utf8').replace("import('./search.mjs')",'window.importSearch()').replace("import('./changes.mjs')",'window.importChanges()'));
-  return{dom,requests,updateReferences,canvasRenders,revoked,spriteRequests,historyRequests,spriteReferenceRequests,assetReferenceRequests,spriteLoads:()=>spriteLoads};
+  return{dom,requests,updateReferences,canvasRenders,downloads,revoked,spriteRequests,historyRequests,spriteReferenceRequests,assetReferenceRequests,spriteLoads:()=>spriteLoads};
 }
 
 test('Changes route uses retained snapshots without loading the live manifest or current definitions',async()=>{
@@ -441,6 +442,84 @@ test('sprite listings can merge numbered names into atlases and remember the cho
   }finally{dom.window.Rs3Media.dispose();dom.window.close();}
 });
 
+test('pixel tools inspect source alpha and offsets at every zoom and keep backgrounds out of exports',async()=>{
+  const bytes=new Uint8Array([2,1,80,0,1,10,20,30,0,3,0,2,1,0,0,0,2,0,1,0,0,0,1,0,1,0,1,0,1,0,2]);
+  const {dom,canvasRenders,downloads,revoked}=await open('?type=sprites&id=0/0',{spriteBytes:bytes});
+  try{
+    const w=dom.window,d=w.document,preview=d.querySelector('.asset-preview'),image=preview.querySelector('img'),output=preview.querySelector('output');
+    const zoom=d.querySelector('[aria-label="Pixel zoom"]'),background=d.querySelector('[aria-label="Background"]'),colour=d.querySelector('[aria-label="Custom sprite background"]');
+    const view=d.querySelector('[aria-label="Sprite view"]');
+    assert.equal(preview.querySelector('.sprite-pixel-inspector input'),null);
+    assert.equal(view.closest('.sprite-tools'),zoom.closest('.sprite-tools'));
+    image.getBoundingClientRect=()=>({left:10,top:20,width:60,height:20});
+    image.onpointermove({clientX:15,clientY:35});
+    assert.match(output.textContent,/Pixel \(0, 1\).*#0A141E50.*RGBA \(10, 20, 30, 80\).*alpha 80\/255/);
+    image.onpointermove({clientX:15,clientY:25});assert.match(output.textContent,/alpha 0\/255/);
+    zoom.value='8';zoom.onchange();assert.equal(image.style.width,'48px');assert.equal(image.style.maxWidth,'none');
+    background.value='light';background.onchange();assert.equal(image.parentElement.dataset.background,'light');
+    background.value='custom';background.onchange();colour.value='#123456';colour.oninput();assert.equal(colour.hidden,false);assert.equal(image.parentElement.style.backgroundColor,'rgb(18, 52, 86)');
+    const renders=canvasRenders.length;
+    await [...preview.querySelectorAll('button')].find(button=>button.textContent==='Export PNG').onclick();
+    assert.equal(canvasRenders.length,renders);assert.match(downloads[0].filename,/sprite-0-0-cache-2773-sheet\.png/);
+    view.value='0';await view.onchange();
+    assert.match(output.textContent,/Pixel \(0, 1\).*alpha 80\/255/);assert.equal(image.style.width,'8px');
+    await [...preview.querySelectorAll('button')].find(button=>button.textContent==='Export PNG').onclick();
+    const exported=canvasRenders.at(-1);assert.deepEqual([exported.width,exported.height],[3,2]);
+    assert.deepEqual(Array.from(exported.data.data.slice(12,16)),[10,20,30,80]);
+    assert.deepEqual(Array.from(exported.data.data.slice(0,4)),[0,0,0,0]);assert.match(downloads[1].filename,/frame-0\.png/);
+    view.value='sheet';await view.onchange();image.onpointermove({clientX:55,clientY:25});assert.match(output.textContent,/Pixel \(4, 0\)/);
+    image.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));assert.match(output.textContent,/Pixel \(5, 0\).*alpha 255\/255/);
+    image.onpointermove({clientX:70,clientY:25});assert.match(output.textContent,/outside the preview/);
+    zoom.value='fit';zoom.onchange();assert.equal(image.style.width,'');assert.equal(image.style.maxWidth,'100%');
+    w.Rs3Media.dispose();assert.ok(downloads.every(download=>revoked.includes(download.url)));
+  }finally{dom.window.Rs3Media.dispose();dom.window.close();}
+});
+
+test('scaled sheets and merged atlases export native dimensions while preserving the preview',async()=>{
+  const width=9000,bytes=new Uint8Array(8+width*3*2);bytes.set([0,0,width>>8,width&255,0,1]);
+  for(let x=0;x<width*2;x++)bytes.set([x%256,20,30],6+x*3);
+  new DataView(bytes.buffer).setUint16(bytes.length-2,0x8002);
+  for(const merge of [false,true]){
+    const {dom,canvasRenders,downloads}=await open('?type=sprites&id=0/0&merge='+(merge?'1':'0'),{spriteBytes:bytes,spriteRows:[{id:'0/0',name:'wide,0',frames:2},{id:'1/0',name:'wide,1',frames:2}]});
+    try{
+      const d=dom.window.document,preview=d.querySelector('.asset-preview'),image=preview.querySelector('img');
+      if(!merge){const view=d.querySelector('[aria-label="Sprite view"]');view.value='sheet';await view.onchange();}
+      const original=image.src,buttons=[...preview.querySelectorAll('button')];
+      assert.equal(buttons.length,1);assert.equal(buttons[0].textContent,'Export PNG');assert.match(preview.querySelector('output').textContent,/Preview pixel/);
+      await buttons[0].onclick();const png=canvasRenders.at(-1);
+      assert.deepEqual([png.width,png.height],[width,merge?4:2]);assert.equal(image.src,original);assert.match(downloads.at(-1).filename,merge?/-atlas\.png$/:/-sheet\.png$/);
+      assert.deepEqual(Array.from(png.data.data.slice(8999*4,9000*4)),[8999%256,20,30,255]);
+    }finally{dom.window.Rs3Media.dispose();dom.window.close();}
+  }
+});
+
+test('empty frames export transparent native canvases and stale exports do not download',async()=>{
+  const {dom,canvasRenders,downloads}=await open('?type=sprites&id=0/0',{spriteBytes:spriteBytes([[255,0,255],[10,20,30]])});
+  try{
+    const w=dom.window,d=w.document,view=d.querySelector('[aria-label="Sprite view"]'),preview=d.querySelector('.asset-preview');
+    view.value='0';await view.onchange();const button=[...preview.querySelectorAll('button')].find(button=>button.textContent==='Export PNG');
+    assert.equal(preview.querySelector('img').hidden,true);assert.equal(button.disabled,false);await button.onclick();
+    assert.deepEqual([canvasRenders.at(-1).width,canvasRenders.at(-1).height],[1,1]);assert.deepEqual(Array.from(canvasRenders.at(-1).data.data),[0,0,0,0]);
+    const toBlob=w.HTMLCanvasElement.prototype.toBlob;let finish;
+    w.HTMLCanvasElement.prototype.toBlob=callback=>{finish=callback;};
+    const pending=button.onclick();w.HTMLCanvasElement.prototype.toBlob=toBlob;
+    view.value='1';await view.onchange();finish(new w.Blob(['old export']));await pending;
+    assert.equal(downloads.length,1);assert.equal(button.disabled,false);
+    w.HTMLCanvasElement.prototype.toBlob=callback=>callback(null);await button.onclick();
+    assert.match(preview.textContent,/Could not render sprite PNG/);assert.equal(downloads.length,1);assert.equal(button.disabled,false);
+  }finally{dom.window.Rs3Media.dispose();dom.window.close();}
+});
+
+test('native export failures never download the reduced preview',async()=>{
+  const width=32768,bytes=new Uint8Array(8+width*3*2);bytes.set([0,0,width>>8,width&255,0,1]);
+  new DataView(bytes.buffer).setUint16(bytes.length-2,0x8002);
+  const {dom,downloads}=await open('?type=sprites&id=0/0',{spriteBytes:bytes});
+  try{
+    const preview=dom.window.document.querySelector('.asset-preview'),button=preview.querySelector('button');await button.onclick();
+    assert.equal(downloads.length,0);assert.match(preview.textContent,/Native sheet 32768 × 2 exceeds the PNG export limit/);assert.equal(button.disabled,false);
+  }finally{dom.window.Rs3Media.dispose();dom.window.close();}
+});
+
 test('individual sheet and atlas sprites use visible bounds from each historical revision',async()=>{
   const palette=frames=>{
     const u16=value=>[value>>8,value&255];
@@ -623,6 +702,45 @@ test('sprite history defers offscreen previews and uses the current view when th
     await new Promise(resolve=>setTimeout(resolve,0));await spritePreviewsReady(dom);
     assert.equal(spriteLoads(),2);assert.match(card.querySelector('img').alt,/sprite 1$/);assert.equal(observers[0].targets.size,0);
     dom.window.Rs3Media.dispose();assert.equal(d.querySelectorAll('.sprite-history-card select').length,0);
+  }finally{dom.window.Rs3Media.dispose();dom.window.close();}
+});
+
+test('historical exports follow the selected view and preserve that revision’s pixels, offsets and identity',async()=>{
+  const old=new Uint8Array([2,1,80,0,1,10,20,30,0,3,0,2,1,0,0,0,2,0,1,0,0,0,1,0,1,0,1,0,1,0,2]);
+  const spriteHistory={through:'2026-11-23',events:[{revision:{date:'2026-11-01',cache:100},identity:'8/0',flags:2},{revision:{date:'2026-11-10',cache:200},identity:'0/0',flags:8}]};
+  const {dom,downloads,canvasRenders,revoked,spriteLoads}=await open('?type=sprites&id=0/0',{spriteBytes:spriteBytes([[255,0,0],[0,255,0],[0,0,255]]),spriteSources:{'100/8/0':old},spriteHistory});
+  try{
+    await spritePreviewsReady(dom);
+    const w=dom.window,d=w.document,cards=[...d.querySelectorAll('.sprite-history-card')],card=cards[1],view=d.querySelector('[aria-label="Sprite view"]');
+    const button=card.querySelector('.sprite-history-exports button');assert.ok(button);assert.equal(cards[0].querySelector('button'),null);
+    assert.equal(button.closest('.sprite-history-footer').querySelector('[role=status]'),card.querySelector('[role=status]'));
+    assert.equal(card.querySelector('select'),null);await button.onclick();
+    assert.equal(downloads.at(-1).filename,'sprite-8-0-cache-100-sheet.png');
+    const sheet=canvasRenders.find(render=>render.width===6&&render.height===2);assert.ok(sheet);
+    assert.deepEqual(Array.from(sheet.data.data.slice(24,28)),[10,20,30,80]);
+    view.value='0';await view.onchange();await spritePreviewsReady(dom);await button.onclick();
+    assert.equal(downloads.at(-1).filename,'sprite-8-0-cache-100-frame-0.png');
+    const frame=canvasRenders.at(-1);assert.deepEqual([frame.width,frame.height],[3,2]);assert.deepEqual(Array.from(frame.data.data.slice(12,16)),[10,20,30,80]);
+    view.value='2';await view.onchange();await spritePreviewsReady(dom);assert.equal(button.disabled,true);assert.match(card.textContent,/Sprite 2 is not available/);
+    const count=downloads.length;await button.onclick();assert.equal(downloads.length,count);
+    view.value='sheet';await view.onchange();await spritePreviewsReady(dom);assert.equal(button.disabled,false);await button.onclick();
+    assert.equal(downloads.at(-1).filename,'sprite-8-0-cache-100-sheet.png');assert.equal(spriteLoads(),2);
+    w.Rs3Media.dispose();assert.ok(downloads.every(download=>revoked.includes(download.url)));
+  }finally{dom.window.Rs3Media.dispose();dom.window.close();}
+});
+
+test('scaled historical sheets offer native PNGs independently of their thumbnail size',async()=>{
+  const width=9000,old=new Uint8Array(8+width*3*2);old.set([0,0,width>>8,width&255,0,1]);
+  for(let x=0;x<width*2;x++)old.set([10,20,x%256],6+x*3);
+  new DataView(old.buffer).setUint16(old.length-2,0x8002);
+  const spriteHistory={through:'2026-11-23',events:[{revision:{date:'2026-11-01',cache:100},identity:'9/0',flags:2}]};
+  const {dom,canvasRenders,downloads}=await open('?type=sprites&id=0/0',{spriteBytes:spriteBytes([[255,0,0],[0,255,0]]),spriteSources:{'100/9/0':old},spriteHistory});
+  try{
+    await spritePreviewsReady(dom);const card=dom.window.document.querySelector('.sprite-history-card'),image=card.querySelector('img'),src=image.src;
+    const buttons=[...card.querySelectorAll('button')];assert.equal(buttons.length,1);assert.equal(buttons[0].textContent,'Export PNG');
+    await buttons[0].onclick();assert.equal(downloads.at(-1).filename,'sprite-9-0-cache-100-sheet.png');
+    const png=canvasRenders.at(-1);assert.deepEqual([png.width,png.height],[9000,2]);assert.deepEqual(Array.from(png.data.data.slice(8999*4,9000*4)),[10,20,8999%256,255]);
+    assert.equal(image.src,src);
   }finally{dom.window.Rs3Media.dispose();dom.window.close();}
 });
 

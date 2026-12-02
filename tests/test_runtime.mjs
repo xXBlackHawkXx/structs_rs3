@@ -411,6 +411,26 @@ test('atlases group only matching numbered sprite names and retain sheets and id
   assert.deepEqual(rows.map(row=>row.id),['30/0','12/0','90/0','2/0','4/0','5/0','6/0']);
 });
 
+test('native sheet and atlas exports regenerate original pixels instead of enlarging previews',async()=>{
+  // A wide, inexpensive fixture crosses the preview's dimension limit.
+  const width=9000,bytes=new Uint8Array(8+width*3);bytes.set([0,0,width>>8,width&255,0,1]);
+  for(let x=0;x<width;x++)bytes.set([x%256,20,30],6+x*3);
+  new DataView(bytes.buffer).setUint16(bytes.length-2,0x8001);
+  const preview=await spriteSheet(bytes),native=await spriteSheet(bytes,{native:true});
+  assert.equal(preview.width,8192);assert.ok(preview.scale<1);
+  assert.deepEqual([native.width,native.height,native.scale],[width,1,1]);
+  assert.deepEqual(native.rgba,decodeSprite(bytes).rgba);
+  const sources=[{id:'1/0',name:'wide,0',bytes},{id:'2/0',name:'wide,1',bytes}];
+  const atlas=await spriteAtlas(sources,{native:true});
+  assert.deepEqual([atlas.width,atlas.height,atlas.scale],[width,2,1]);
+  assert.deepEqual(atlas.rgba.subarray(width*4),native.rgba);
+  const palette=new Uint8Array([2,1,80,0,1,10,20,30,0,3,0,2,1,0,0,0,2,0,1,0,0,0,1,0,1,0,1,0,1,0,2]);
+  assert.deepEqual(await spriteSheet(palette,{native:true}),await spriteSheet(palette));
+  assert.equal(await spriteSheet(bytes,{native:true,isCurrent:()=>false}),null);
+  assert.throws(()=>spriteSheetLayout(4096,4096,100,{native:true}),/Native sheet.*exceeds.*Export individual frames/);
+  assert.throws(()=>spriteSheetLayout(32768,1,1,{native:true}),/Native sheet.*exceeds/);
+});
+
 test('atlas discovery uses exact snapshot names and ignores sprites missing from that cache',async()=>{
   const sprites=new Sprites({}),buckets=[];
   sprites.snapshot=async cache=>{assert.equal(cache,2773);return{release:{bucketSize:256},snapshot:{namesHash:'names'}};};

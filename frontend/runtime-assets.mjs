@@ -92,18 +92,20 @@ function* spriteFrames(bytes, frame) {
   }
 }
 
-export function spriteSheetLayout(width, height, frames) {
+export function spriteSheetLayout(width, height, frames, {native=false}={}) {
   if (![width,height,frames].every(n => Number.isSafeInteger(n) && n > 0)) throw Error('Invalid sprite sheet dimensions.');
   const cellWidth=width, cellHeight=height;
   const columns=Math.min(frames,Math.max(1,Math.ceil(Math.sqrt(frames*cellHeight/cellWidth)))), rows=Math.ceil(frames/columns);
   const naturalWidth=columns*cellWidth, naturalHeight=rows*cellHeight;
-  const scale=Math.min(1,8192/naturalWidth,8192/naturalHeight,Math.sqrt(16777216/(naturalWidth*naturalHeight)));
+  // Check before allocating pixels. Native exports must never silently downsample.
+  if(native&&(naturalWidth>32767||naturalHeight>32767||naturalWidth*naturalHeight>67108864))throw Error(`Native sheet ${naturalWidth} × ${naturalHeight} exceeds the PNG export limit (32,767 per side, 67,108,864 pixels). Export individual frames instead.`);
+  const scale=native?1:Math.min(1,8192/naturalWidth,8192/naturalHeight,Math.sqrt(16777216/(naturalWidth*naturalHeight)));
   return {width:Math.max(1,Math.floor(naturalWidth*scale)),height:Math.max(1,Math.floor(naturalHeight*scale)),columns,rows,cellWidth,cellHeight,scale};
 }
 
-export async function spriteSheet(bytes, {onProgress=()=>{},isCurrent=()=>true}={}) {
+export async function spriteSheet(bytes, {onProgress=()=>{},isCurrent=()=>true,native=false}={}) {
   const iterator=decodeSpriteFrames(bytes), first=iterator.next().value;
-  const layout=spriteSheetLayout(first.canvasWidth,first.canvasHeight,first.frames);
+  const layout=spriteSheetLayout(first.canvasWidth,first.canvasHeight,first.frames,{native});
   function* frames(){yield first;yield* iterator;}
   return spriteGrid(frames(),layout,first.frames,{onProgress,isCurrent});
 }
@@ -143,7 +145,7 @@ export async function spriteAtlas(sources,options={}){
     members.push({id:source.id,name:source.name,frames:first.frames});
   }
   function* frames(){for(const source of sources)yield* decodeSpriteFrames(source.bytes);}
-  const result=await spriteGrid(frames(),spriteSheetLayout(width,height,total),total,options);
+  const result=await spriteGrid(frames(),spriteSheetLayout(width,height,total,options),total,options);
   return result?{...result,members}:null;
 }
 

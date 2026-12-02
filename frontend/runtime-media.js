@@ -35,37 +35,131 @@
   }
   async function spriteBlob(frame){
     const canvas=document.createElement('canvas');canvas.width=Math.max(1,frame.width);canvas.height=Math.max(1,frame.height);
-    if(frame.width&&frame.height)canvas.getContext('2d').putImageData(new ImageData(frame.rgba,frame.width,frame.height),0,0);
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve));
-    if(!blob)throw Error('Could not render sprite.');return blob;
+    try{
+      if(frame.width&&frame.height)canvas.getContext('2d').putImageData(new ImageData(frame.rgba,frame.width,frame.height),0,0);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      if(!blob)throw Error('Could not render sprite PNG.');return blob;
+    }finally{canvas.width=canvas.height=0;}
+  }
+  async function spriteFrameBlob(frame){
+    // Individual downloads retain the original canvas and offsets, including empty frames.
+    const rgba=new Uint8ClampedArray(frame.canvasWidth*frame.canvasHeight*4);
+    for(let y=0;y<frame.height;y++)rgba.set(frame.rgba.subarray(y*frame.width*4,(y+1)*frame.width*4),((frame.y+y)*frame.canvasWidth+frame.x)*4);
+    return spriteBlob({width:frame.canvasWidth,height:frame.canvasHeight,rgba});
+  }
+  function spriteExports(preview,controls,cleanups){
+    const download=node('button','Export PNG'),errors=node('div',undefined,'sprite-export-errors');
+    download.type='button';download.disabled=true;
+    controls.append(download);controls.after(errors);
+    let state,version=0,disposed=false,busy=false;
+    const downloads=new Map();
+    cleanups.push(()=>{disposed=true;version++;state=null;for(const [url,timer] of downloads){clearTimeout(timer);URL.revokeObjectURL(url);}downloads.clear();});
+    async function save(){
+      if(!state||busy||disposed)return;const selected=state,token=version;busy=true;download.disabled=true;errors.replaceChildren();
+      const progress=node('p','Exporting PNG…','muted');progress.setAttribute('role','status');errors.append(progress);
+      try{
+        const blob=selected.native?await selected.native():selected.exportFrame?await selected.exportFrame():selected.blob;
+        if(!blob||disposed||token!==version||!preview.isConnected)return;
+        const url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download=selected.filename+'.png';preview.append(a);a.click();a.remove();
+        const timer=setTimeout(()=>{URL.revokeObjectURL(url);downloads.delete(url);},1000);downloads.set(url,timer);
+      }catch(error){if(!disposed&&token===version)errorBox(errors,error);}
+      finally{progress.remove();busy=false;download.disabled=!state||disposed;}
+    }
+    download.onclick=save;
+    return{
+      clear(){version++;state=null;download.disabled=true;errors.replaceChildren();},
+      set(_frame,options){
+        version++;state=options;errors.replaceChildren();
+        download.disabled=busy;
+      },
+    };
+  }
+  function spriteTools(preview,image,cleanups,viewLabel){
+    const controls=node('div',undefined,'toolbar sprite-tools'),stage=node('div',undefined,'sprite-inspection-stage');
+    const zoom=node('select'),background=node('select'),colour=node('input');
+    const field=(text,input)=>{const label=node('label',text+' ');input.setAttribute('aria-label',text);label.append(input);return label;};
+    for(const [value,text] of [['fit','Fit'],['1','1×'],['2','2×'],['4','4×'],['8','8×'],['16','16×']]){const option=node('option',text);option.value=value;zoom.append(option);}
+    for(const [value,text] of [['checker','Checkerboard'],['dark','Dark'],['light','Light'],['black','Black'],['custom','Custom']]){const option=node('option',text);option.value=value;background.append(option);}
+    colour.type='color';colour.value='#808080';colour.hidden=true;colour.setAttribute('aria-label','Custom sprite background');
+    if(viewLabel)controls.append(viewLabel);
+    controls.append(field('Pixel zoom',zoom),field('Background',background),colour);
+    const inspector=node('div',undefined,'sprite-pixel-inspector'),swatch=node('span',undefined,'sprite-pixel-swatch'),readout=node('output','Move over the image to inspect a pixel.');
+    readout.setAttribute('aria-live','off');swatch.setAttribute('aria-hidden','true');
+    inspector.append(swatch,readout);
+    image.before(controls,stage);stage.append(image);stage.after(inspector);stage.dataset.background='checker';
+    const exports=spriteExports(preview,controls,cleanups);
+    image.tabIndex=0;image.setAttribute('aria-label','Sprite pixels; use arrow keys to inspect');image.draggable=false;
+    let state,x=0,y=0;
+    cleanups.push(()=>{state=null;});
+    function sizing(){
+      image.style.width=state&&zoom.value!=='fit'?`${state.frame.width*Number(zoom.value)}px`:'';
+      image.style.maxWidth=zoom.value==='fit'?'100%':'none';
+    }
+    function inspect(){
+      if(!state||!state.frame.width||!state.frame.height)return;
+      const {frame}=state;
+      if(x<0||y<0||x>=frame.width||y>=frame.height){readout.textContent='Coordinates are outside the preview.';swatch.style.backgroundColor='transparent';return;}
+      const [r,g,b,a]=frame.rgba.subarray((y*frame.width+x)*4,(y*frame.width+x+1)*4);
+      const hex='#'+[r,g,b,a].map(value=>value.toString(16).padStart(2,'0')).join('').toUpperCase();
+      readout.textContent=`${frame.scale<1?'Preview pixel':'Pixel'} (${x+(frame.x??0)}, ${y+(frame.y??0)}) · ${hex} · RGBA (${r}, ${g}, ${b}, ${a}) · alpha ${a}/255 (${Math.round(a/255*10000)/100}%)`;
+      swatch.style.backgroundColor=`rgba(${r},${g},${b},${a/255})`;
+    }
+    zoom.onchange=sizing;
+    background.onchange=()=>{stage.dataset.background=background.value;colour.hidden=background.value!=='custom';stage.style.backgroundColor=background.value==='custom'?colour.value:'';};
+    colour.oninput=()=>{stage.style.backgroundColor=colour.value;};
+    image.onpointermove=event=>{
+      if(!state||image.hidden)return;const rect=image.getBoundingClientRect();if(!rect.width||!rect.height)return;
+      x=Math.floor((event.clientX-rect.left)*state.frame.width/rect.width);
+      y=Math.floor((event.clientY-rect.top)*state.frame.height/rect.height);inspect();
+    };
+    image.onkeydown=event=>{
+      const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
+      if(!delta||!state||image.hidden)return;event.preventDefault();
+      x=Math.max(0,Math.min(state.frame.width-1,x+delta[0]));
+      y=Math.max(0,Math.min(state.frame.height-1,y+delta[1]));inspect();
+    };
+    return{
+      clear(){state=null;exports.clear();readout.textContent='No pixel selected.';swatch.style.backgroundColor='transparent';},
+      set(frame,options){
+        state={frame};exports.set(frame,options);sizing();
+        x=y=0;
+        if(frame.width&&frame.height)inspect();else readout.textContent='Fully transparent frame; no visible pixels. The PNG retains the original canvas.';
+      },
+    };
   }
   function spritePreview(id,cache,container,{value=null,historical=false,onSelect=()=>{},loadSource,cleanups=viewCleanup}={}){
     const image=node('img');image.className=historical?'historical-sprite':'asset-sprite';
     const preview=node('div',undefined,historical?'sprite-history-preview':'asset-preview'),status=node('p','Loading sprite…','muted'),errors=node('div');
     const select=historical?null:node('select'),viewLabel=select?node('label','View '):null;status.setAttribute('role','status');
-    if(select){select.setAttribute('aria-label','Sprite view');select.disabled=true;viewLabel.append(select);}
+    if(select){select.setAttribute('aria-label','Sprite view');select.disabled=true;viewLabel.hidden=true;viewLabel.append(select);}
     if(historical){const stage=node('div',undefined,'sprite-history-stage');stage.append(image);preview.append(stage);}
     else preview.append(image);
     preview.append(status,errors);container.append(preview);
+    let tools;
+    if(historical){
+      const footer=node('div',undefined,'sprite-history-footer'),controls=node('div',undefined,'toolbar sprite-history-exports');
+      status.replaceWith(footer);footer.append(status,controls);tools=spriteExports(preview,controls,cleanups);
+    }
+    else tools=spriteTools(preview,image,cleanups,viewLabel);
     let source,imageUrl,sheetCache,serial=0,disposed=false,first,decodeSprite,spriteSheet,trimSprite,desired=value;
     cleanups.push(()=>{disposed=true;serial++;sheetCache=null;if(imageUrl)URL.revokeObjectURL(imageUrl);});
     async function show(){
       const token=++serial,sheet=desired==='sheet',current=()=>!disposed&&token===serial&&container.isConnected;
-      errors.replaceChildren();
+      errors.replaceChildren();tools?.clear();
       if(!sheet&&Number(desired)>=first.frames){
         image.hidden=true;status.textContent=`Sprite ${desired} is not available in this revision.`;return;
       }
       status.textContent=sheet?'Drawing sheet…':'Loading sprite…';
       try{
-        let blob,description,width,height;
-        if(sheet&&sheetCache){({blob,description,width,height}=sheetCache);}
+        let blob,description,width,height,frame;
+        if(sheet&&sheetCache){({blob,description,width,height,frame}=sheetCache);}
         else{
-          const frame=sheet?await spriteSheet(source.bytes,{isCurrent:current,onProgress:(done,total)=>{if(current())status.textContent=`Drawing sheet… ${done}/${total}`;}}):trimSprite(Number(desired)===0?first:decodeSprite(source.bytes,Number(desired)));
+          frame=sheet?await spriteSheet(source.bytes,{isCurrent:current,onProgress:(done,total)=>{if(current())status.textContent=`Drawing sheet… ${done}/${total}`;}}):trimSprite(Number(desired)===0?first:decodeSprite(source.bytes,Number(desired)));
           if(!frame||!current())return;
           blob=await spriteBlob(frame);
           width=frame.width;height=frame.height;
           description=sheet?`${frame.width} × ${frame.height} · ${frame.frames} ${frame.frames===1?'sprite':'sprites'} · ${frame.columns} columns${frame.scale<1?' · scaled to fit':''}`:spriteDimensions(frame);
-          if(sheet&&current())sheetCache={blob,description,width,height};
+          if(sheet&&current())sheetCache={blob,description,width,height,frame:historical?{width,height,scale:frame.scale}:frame};
         }
         if(!current())return;
         const next=URL.createObjectURL(blob),previous=imageUrl;imageUrl=next;image.src=next;image.hidden=!width||!height;
@@ -73,6 +167,10 @@
         if(previous)URL.revokeObjectURL(previous);
         image.classList.toggle('asset-sprite-sheet',sheet);const name=historical?'Historical sprite':`Sprite ${id}`;image.alt=sheet?`${historical?'Historical sprite sheet':`Sprite sheet ${id}`}, all ${first.frames} ${first.frames===1?'sprite':'sprites'}`:`${name}, sprite ${desired}`;
         image.title=sheet?'Sprites run left to right, then top to bottom':'';status.textContent=description;
+        const frameIndex=Number(desired);
+        tools?.set(frame,{blob,filename:`sprite-${id.replaceAll('/','-')}-cache-${cache}-${sheet?'sheet':'frame-'+desired}`,
+          exportFrame:sheet?null:()=>spriteFrameBlob(decodeSprite(source.bytes,frameIndex)),
+          native:sheet&&frame.scale<1?async()=>{const native=await spriteSheet(source.bytes,{native:true,isCurrent:current});return native? spriteBlob(native):null;}:null});
       }catch(error){if(current()){status.textContent='Sprite preview unavailable.';errorBox(errors,error);}}
     }
     async function setSelection(next){
@@ -87,7 +185,7 @@
         if(disposed)return;
         if(desired===null){desired=first.frames>1?'sheet':'0';onSelect(desired);}
         if(select){
-          if(first.frames>1)preview.prepend(viewLabel);else viewLabel.remove();
+          viewLabel.hidden=first.frames<=1;
           select.replaceChildren();const sheet=node('option','Sheet');sheet.value='sheet';select.append(sheet);
           for(let i=0;i<first.frames;i++){const option=node('option',`Sprite ${i}`);option.value=String(i);select.append(option);}
           select.disabled=false;
@@ -182,6 +280,7 @@
     const preview=node('div',undefined,'asset-preview'),label=node('label','View '),select=node('select'),image=node('img',undefined,'asset-sprite'),status=node('p','Loading atlas…','muted'),errors=node('div'),open=node('a','Open sprite and history');
     select.setAttribute('aria-label','Atlas view');select.disabled=true;status.setAttribute('role','status');open.hidden=true;
     label.append(select);preview.append(label,image,status,open,errors);container.append(preview);
+    const tools=spriteTools(preview,image,viewCleanup,label);
     const history=node('section'),historyControls=node('div',undefined,'toolbar sprite-history-controls'),historyLabel=node('label','Sprite '),historySelect=node('select'),historyLink=spriteLink(initialId,'Open sprite separately',false);
     historySelect.setAttribute('aria-label','Atlas history sprite');
     for(const member of group.members){const option=node('option',`${member.name} · ${member.id}`);option.value=member.id;historySelect.append(option);}
@@ -202,13 +301,14 @@
     viewCleanup.push(()=>{disposed=true;serial++;data=[];atlasCache=null;if(imageUrl)URL.revokeObjectURL(imageUrl);});
     async function show(){
       const token=++serial,current=()=>!disposed&&token===serial&&container.isConnected,isAtlas=select.value==='atlas';
-      errors.replaceChildren();
+      errors.replaceChildren();tools.clear();
       try{
-        let blob,description,alt,target=null,empty=false;
-        if(isAtlas){({blob,description}=atlasCache);alt=`Sprite atlas ${group.name}, ${atlasCache.sprites} sprites`;}
+        let blob,description,alt,frame,exportFrame=null,target=null,empty=false;
+        if(isAtlas){({blob,description,frame}=atlasCache);alt=`Sprite atlas ${group.name}, ${atlasCache.sprites} sprites`;}
         else{
           const selected=options.get(select.value);if(!selected)throw Error('Choose an atlas or sprite.');
-          const member=data[selected.member],{decodeSprite,trimSprite}=await spriteAssets(),frame=trimSprite(decodeSprite(member.bytes,selected.index));
+          const member=data[selected.member],{decodeSprite,trimSprite}=await spriteAssets();frame=trimSprite(decodeSprite(member.bytes,selected.index));
+          exportFrame=()=>spriteFrameBlob(decodeSprite(member.bytes,selected.index));
           blob=await spriteBlob(frame);empty=!frame.width||!frame.height;description=`${member.name} · Sprite ${selected.index} · ${spriteDimensions(frame)}`;
           alt=`Sprite ${member.id}, sprite ${selected.index}`;target=spriteLink(member.id,'',false).href;
         }
@@ -218,6 +318,8 @@
         if(previous)URL.revokeObjectURL(previous);
         image.hidden=empty;
         image.classList.toggle('asset-sprite-atlas',isAtlas);image.title=isAtlas?'Sprites follow their ,n order, with sprites from each sheet in order.':'';status.textContent=description;
+        tools.set(frame,{blob,exportFrame,filename:`sprite-${group.id.replaceAll('/','-')}-cache-${cache}-${isAtlas?'atlas':'member-'+select.value.replace(':','-')}`,
+          native:isAtlas&&frame.scale<1?async()=>{const {spriteAtlas}=await spriteAssets(),native=await spriteAtlas(data,{native:true,isCurrent:current});return native?spriteBlob(native):null;}:null});
       }catch(error){if(current())errorBox(errors,error,show);}
     }
     async function load(){
@@ -239,7 +341,7 @@
         const atlas=await spriteAtlas(loaded,{isCurrent:current,onProgress:(done,total)=>{if(current())status.textContent=`Drawing atlas… ${done}/${total} sprites`;}});
         if(!atlas||!current())return;
         const blob=await spriteBlob(atlas);if(!current())return;
-        data=loaded;atlasCache={blob,sprites:atlas.frames,description:`${atlas.width} × ${atlas.height} · ${atlas.frames} sprites · ${atlas.columns} columns${atlas.scale<1?' · scaled to fit':''}`};
+        data=loaded;atlasCache={blob,frame:atlas,sprites:atlas.frames,description:`${atlas.width} × ${atlas.height} · ${atlas.frames} sprites · ${atlas.columns} columns${atlas.scale<1?' · scaled to fit':''}`};
         select.replaceChildren();options.clear();const whole=node('option','Atlas');whole.value='atlas';select.append(whole);
         atlas.members.forEach((member,index)=>{for(let i=0;i<member.frames;i++){
           const option=node('option',member.frames===1?member.name:`${member.name} · Sprite ${i}`);option.value=`${index}:${i}`;options.set(option.value,{member:index,index:i});select.append(option);
