@@ -61,6 +61,9 @@ jobs:
           node --check frontend/runtime-views.mjs
           node --check frontend/search-query.mjs
           node --check frontend/search.mjs
+          node --check frontend/changes.mjs
+          node --check frontend/changes-data.mjs
+          node --check frontend/changes-worker.mjs
           node --check tools/asset_index.mjs
 
       - name: Build config, sprite and audio reference counts
@@ -85,6 +88,7 @@ jobs:
           python -m tools.reference_index --latest
           python -m tools.prepare_views --latest
           node tools/asset_index.mjs
+          python -m tools.change_index
           python tools/package_runtime.py
 
       - name: Test streaming transports and browser parser
@@ -93,7 +97,7 @@ jobs:
           RS3_TEST_SITE: dist-runtime
         run: |
           npm install --prefix .cache/runtime-check --no-save --ignore-scripts pyodide@0.27.7 jsdom@29.1.1 fake-indexeddb@6.2.8
-          node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs tests/test_search.mjs
+          node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs tests/test_search.mjs tests/test_changes.mjs
 
       - name: Check published size
         working-directory: ${{ env.PROJECT_DIR }}

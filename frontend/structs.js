@@ -90,10 +90,10 @@
     }).join(' ');
     return words.charAt(0).toUpperCase() + words.slice(1);
   }
-  function readableKey(row) {
+  function readableKey(row, ownerPage = page) {
     const key = String(row.key_name ?? row.key);
-    const owner = page.endsWith('_params') ? Object.keys(fieldPages).find(type => fieldPages[type] === page) : page;
-    const shared = isCs2Param(row) || page === 'params';
+    const owner = ownerPage.endsWith('_params') ? Object.keys(fieldPages).find(type => fieldPages[type] === ownerPage) : ownerPage;
+    const shared = isCs2Param(row) || ownerPage === 'params';
     const exact = (!shared && keyLabels.pages[owner]?.[key]) || keyLabels.common[key];
     if (exact) return exact;
     if (/^param_\d+$/.test(key) && keyLabels.parameters[key]) return readableWords(keyLabels.parameters[key]);
@@ -168,6 +168,9 @@
     globalSearch.append(searchType, searchText, el('button', 'Search', {type:'submit'}), link('search', undefined, 'Advanced'));
     globalSearch.onsubmit = event => { event.preventDefault(); navigate(`index.html?${new URLSearchParams({type:'search',q:searchText.value})}`); };
     controls.append(globalSearch);
+    const changes = link('changes', undefined, 'Changes');
+    if (page === 'changes') changes.setAttribute('aria-current', 'page');
+    controls.append(changes);
     if (browseTypes.includes(page) && id !== null) {
       const browse = link(page, undefined, 'Browse all');
       browse.className = 'browse-all';
@@ -585,9 +588,9 @@
       parameterNames = new Map(definitions.map(param => [Number(param.id),param.name]));
     }
   }
-  function historyFieldLabel(field) {
+  function historyFieldLabel(field, owner = page) {
     const param = historyParameter(field);
-    if (!param) return el('span',readableKey({key_name:field.identity?.field || field.field}),{class:'history-field-label'});
+    if (!param) return el('span',readableKey({key_name:field.identity?.field || field.field}, owner),{class:'history-field-label'});
     const current = parameterNames?.get(param.id);
     const knownName = current && !/^param_\d+$/.test(current) ? current : param.name;
     const key = knownName || (param.id !== null ? `param_${param.id}` : 'param');
@@ -1013,6 +1016,21 @@
   }
   async function start() {
     try {
+      if (page === 'changes') {
+        // Retained comparisons remain usable even if the live-cache catalogue
+        // is temporarily unavailable. This route needs no current definitions.
+        keyLabels = await json('key_labels.json');
+        cursorPreviews = new Map();
+        if (window.Rs3Runtime?.isCurrent && !window.Rs3Runtime.isCurrent(viewToken)) return;
+        main.replaceChildren();
+        document.getElementById('nav').replaceChildren();
+        document.getElementById('breadcrumbs').hidden = true;
+        document.getElementById('provenance').replaceChildren(document.createTextNode('Available comparisons follow the published snapshot history.'));
+        navigation();
+        const {renderChanges} = await import('./changes.mjs');
+        await renderChanges({main,query,labels:typeLabels,navigate,link,fieldLabel:historyFieldLabel,fieldCells:historyCells});
+        return;
+      }
       let cursors;
       manifest = await json('data/manifest.json');
       [keyLabels, cursors] = await Promise.all([json('key_labels.json'), manifest.runtime ? Promise.resolve([]) : json('data/cursors/index.json')]);

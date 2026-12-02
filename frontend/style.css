@@ -143,6 +143,17 @@ summary { cursor: pointer; }
 #runtime-status { margin:10px 0 0; overflow-wrap:anywhere; }
 .history-parsed-value .parsed-table { width: 100%; }
 .history-entry > button { margin-top: 10px; }
+.changes-endpoints, .changes-filters { display:flex; align-items:end; flex-wrap:wrap; gap:12px; margin:16px 0; }
+.changes-endpoints label, .changes-filters label { display:flex; flex-direction:column; gap:6px; min-width:0; max-width:100%; }
+.changes-endpoints select { max-width:100%; }
+.changes-summary { display:flex; flex-wrap:wrap; gap:12px; margin:18px 0; }
+.changes-summary .history-kind { margin:0; padding:8px 12px; font-size:1rem; font-variant-numeric:tabular-nums; }
+.changes-filters select { max-width: min(440px,100%); }
+.changes-record summary { overflow-wrap:anywhere; }
+.changes-record .history-table { margin-top:12px; }
+.changes-errors button { margin-left:8px; }
+.changes-pagination[hidden] { display:none; }
+.changes-endpoints select { width:min(390px,100%); }
 .error { color: #ffb6b6; }
 .legend { margin-bottom: 12px; }
 .legend span { display: inline-block; padding: 3px 8px; margin-right: 8px; border: 1px solid #9f9f9f; }

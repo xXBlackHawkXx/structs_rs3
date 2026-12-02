@@ -443,10 +443,16 @@ def main():
     counts = BrowserData(records, symbols).build(args.output)
     # Full revision history is large; release the current dump before expanding it.
     del records, symbols
-    for name in ("index.html", "structs.js", "style.css", "key_labels.json", "search.mjs", "search-query.mjs"):
+    for name in ("index.html", "structs.js", "style.css", "key_labels.json", "search.mjs", "search-query.mjs",
+                 "changes.mjs", "changes-data.mjs", "changes-worker.mjs", "runtime-sources.mjs", "runtime-cache.mjs"):
         shutil.copyfile(FRONTEND / name, args.output / name)
     shutil.copytree(FRONTEND / 'images',args.output / 'images',dirs_exist_ok=True)
     history = None if args.no_history else prepare_history(args.history_dir, args.output, FILES, TYPE_PAGES, revision)
+    if not args.no_history:
+        from tools.change_index import publish as publish_changes
+        from tools.package_runtime import package_parser
+        publish_changes(args.history_dir, args.output / 'changes')
+        package_parser(args.output / 'runtime')
     if args.compress_json:
         print("Compressing generated JSON for static hosting", flush=True)
         compress_json_files(args.output)

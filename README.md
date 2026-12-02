@@ -13,6 +13,19 @@ python tools/package_runtime.py
 python tools/serve.py
 ```
 
+To include the **Changes** explorer, publish the retained comparison index before packaging (no upstream requests):
+
+```powershell
+python -m tools.change_index
+python tools/package_runtime.py
+```
+
+**Changes** (`index.html?type=changes`) compares exact supported snapshots, including same-day variants. The From/To selectors show snapshot titles without commit IDs; matching saved pairs automatically use their precomputed comparison. These pairs show summary counts immediately and load compressed config-type objects on demand without starting Python. Filter by config type, addition/removal/modification, changed native field or individual parameter, and record name/ID. Results show 100 records per page, with lazy field tables, Raw/Parsed values and links to the current record and its history. Filters and endpoint commit identities are preserved in the URL. Added/removed records expose all explicit fields. The initial empty-baseline inventory is not presented as an observed update.
+
+Any two snapshots connected by retained comparison coverage can also be selected. A revision-wide index identifies candidate IDs; a separate Pyodide worker then compares their actual endpoint definitions using the CLI's semantic normalization, snapshot-specific symbols and historical material/font names. Reverted intermediate changes disappear, record lifecycles compare by endpoint presence, and reference reassignment remains visible even when raw text matches. The first uncached comparison fetches the endpoint file catalogues from GitHub's public API, historical symbols, necessary reference headers and selected config dumps. It reads only the config/symbol directories, loads the two snapshots in parallel with bounded requests, and deduplicates identical Git blobs. Only complete candidate records enter Python, reducing WebAssembly scans and working memory. Prepared reference indexes persist per snapshot and parser-source version, so overlapping comparisons can reuse them across navigation and reloads. Verified source blobs up to 8 MiB are also cached, with a separate 32 MiB memory limit. Large uncached comparisons can still require substantial traffic; narrowing the config type reduces comparison work. Results are cached by endpoint commits and candidate-publication identity. Navigation cancels the worker. Missing inputs, incomplete catalogues, public API limits and per-type coverage gaps are reported explicitly; they are never treated as an empty comparison. This mode remains entirely static-hosted and needs no API keys or backend.
+
+The index is generated from `history/manifest.json` and its checksum-verified reports, independently of the live upstream timeline publication. Refresh retained history with `python -m pipeline.refresh` when newer snapshots are needed, then rerun `python -m tools.change_index` and package. The deployment workflow publishes this index automatically from the checked-in reports. Legacy generated builds also include the explorer unless built with `--no-history`.
+
 Open **http://127.0.0.1:8000/**. The interface resolves the latest published live snapshot at runtime. There is no cache selector. Config types, typed dependencies and symbol tables load as needed. Navigation retains the worker and loaded collections. Incoming references appear progressively as each collection is checked; only candidate fields go through the typed parser. Definitions, listings, histories and reference results are cached in IndexedDB against their immutable snapshot/publication identities, with an in-memory fallback. A first reference lookup still needs its source collections; completed lookups are reused across visits and reloads. The browser's HTTP cache reuses immutable sources.
 
 Config listings use compressed, snapshot-specific metadata and render without starting Python or downloading a config dump. Detail pages fetch the requested record with a verified byte-range request to the immutable upstream dump. Linked config names and previews come from metadata, so resolving a link does not require downloading that target collection. Parameter definitions and database schemas remain small on-demand dependencies. The current sequence listing is about 440 KB compressed, compared with its 53 MB source dump.
@@ -44,7 +57,7 @@ These commands index typed references and create listing/byte-offset metadata wh
 ```powershell
 python -m unittest discover -s tests -v
 npm install --prefix .cache/runtime-check --no-save --ignore-scripts pyodide@0.27.7 jsdom@29.1.1 fake-indexeddb@6.2.8
-node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs tests/test_search.mjs
+node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs tests/test_search.mjs tests/test_changes.mjs
 # Include live checks against upstream metadata, sprites, audio and config data:
 $env:RS3_LIVE_TEST = '1'
 node --test tests/test_runtime.mjs

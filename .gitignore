@@ -9,6 +9,7 @@
 /frontend/reference-counts/
 /frontend/reference-index/
 /frontend/runtime-counts.json
+/frontend/changes/
 
 # Legacy reference material and local cache dump inputs
 /reference/

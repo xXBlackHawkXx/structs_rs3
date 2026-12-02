@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / 'frontend'
 DEFAULT_METADATA = ROOT / '.cache' / 'runtime-metadata'
-METADATA_DIRECTORIES = ('config-index', 'reference-counts', 'reference-index', 'prepared-views')
+METADATA_DIRECTORIES = ('config-index', 'reference-counts', 'reference-index', 'prepared-views', 'changes')
 GENERATED_NAMES = (*METADATA_DIRECTORIES, 'runtime-counts.json')
 EXPORTS = {'REPO', 'FILES', 'PARAM_PAGES', 'FIELD_PAGES', 'LOOKUP_PAGES', 'TYPE_PAGES',
            'DISPLAY_FIELDS', 'CHUNK_SIZE', 'SYMBOL_FILES', 'parse_dump', 'split_values',
@@ -51,7 +51,14 @@ def package(output, metadata_dir=None):
     summary = metadata / 'runtime-counts.json'
     if summary.is_file():
         shutil.copy2(summary, output / summary.name)
-    parser_dir = output / 'runtime' / 'builder'
+    package_parser(output / 'runtime')
+    (output / 'runtime-enabled.js').write_text('window.RS3_RUNTIME = true;\n', encoding='utf-8')
+    return output
+
+
+def package_parser(output):
+    output = Path(output)
+    parser_dir = output / 'builder'
     parser_dir.mkdir(parents=True, exist_ok=True)
     for name in ('__init__.py', 'field_types.py', 'achievement_values.py', 'quickchat_values.py', 'extra_configs.py'):
         shutil.copy2(ROOT / 'builder' / name, parser_dir / name)
@@ -67,9 +74,35 @@ def package(output, metadata_dir=None):
                'from .quickchat_values import phrase_value\n'
                'from .extra_configs import PREVIEW_KEYS, native_values\n')
     (parser_dir / 'build.py').write_text(imports + '\n\n'.join(declarations), encoding='utf-8')
-    shutil.copy2(ROOT / 'runtime' / 'browser.py', output / 'runtime' / 'browser.py')
-    (output / 'runtime-enabled.js').write_text('window.RS3_RUNTIME = true;\n', encoding='utf-8')
-    return output
+    shutil.copy2(ROOT / 'runtime' / 'browser.py', output / 'browser.py')
+    package_comparison(output)
+
+
+def package_comparison(output):
+    """Share the comparison engine without shipping its network/CLI entry points."""
+    history = output / 'history'
+    history.mkdir(parents=True, exist_ok=True)
+    for name in ('__init__.py', 'normalization.py', 'normalization_fields.py', 'normalization_extra_fields.py', 'asset_names.py'):
+        shutil.copy2(ROOT / 'history' / name, history / name)
+    names = {'HEADER', 'SECTION', 'NAME_FIELDS', 'CachePagesError', 'Record',
+             'parse_dump', 'id_key', 'record_data', 'compare_records'}
+    source = (ROOT / 'history/generator.py').read_text(encoding='utf-8')
+    declarations = []
+    for node in ast.parse(source).body:
+        defined = {target.id for target in node.targets if isinstance(target, ast.Name)} if isinstance(node, ast.Assign) else {getattr(node, 'name', '')}
+        if defined & names:
+            # ast.get_source_segment excludes decorators.
+            declarations.append(('@dataclass(frozen=True)\n' if isinstance(node, ast.ClassDef) and node.name == 'Record' else '') + ast.get_source_segment(source, node))
+    imports = ('from __future__ import annotations\nimport re\nfrom collections import defaultdict\n'
+               'from dataclasses import dataclass\nfrom typing import Iterable\n'
+               'from .normalization import ReferenceIndex, normalized_changes, export_id\n')
+    (history / 'engine.py').write_text(imports + '\n\n'.join(declarations), encoding='utf-8')
+    source = (ROOT / 'builder/history.py').read_text(encoding='utf-8')
+    declarations = [ast.get_source_segment(source, node) for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name in {'record_id', 'compact_record'}]
+    (output / 'builder/history.py').write_text('\n\n'.join(declarations), encoding='utf-8')
+    shutil.copy2(ROOT / 'builder/history_values.py', output / 'builder/history_values.py')
+    shutil.copy2(ROOT / 'runtime/changes.py', output / 'changes.py')
 
 
 if __name__ == '__main__':

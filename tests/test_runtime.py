@@ -177,18 +177,18 @@ class RuntimeParserTests(unittest.TestCase):
             (frontend / 'images').mkdir()
             (frontend / 'images' / 'example.png').write_bytes(b'image')
             # Old source locations are ignored even if an older command writes them.
-            for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views'):
+            for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views', 'changes'):
                 (frontend / name).mkdir()
                 (frontend / name / 'legacy.json').write_text('{}')
             (frontend / 'runtime-counts.json').write_text('{"legacy":true}')
             metadata = root / 'metadata'; metadata.mkdir()
-            for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views'):
+            for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views', 'changes'):
                 (metadata / name).mkdir()
                 (metadata / name / 'index.json').write_text('{"current":true}')
             (metadata / 'runtime-counts.json').write_text('{"version":1}')
             with patch('tools.package_runtime.FRONTEND', frontend):
                 output = package(root / 'site', metadata)
-                for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views'):
+                for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views', 'changes'):
                     self.assertEqual((output / name / 'index.json').read_text(), '{"current":true}')
                     self.assertFalse((output / name / 'legacy.json').exists())
                 self.assertTrue((output / 'prepared-views').exists())
@@ -197,5 +197,5 @@ class RuntimeParserTests(unittest.TestCase):
                 # Repackaging drops obsolete metadata and unused prepared views.
                 (output / 'prepared-views' / 'old.json').write_text('{}')
                 package(output, root / 'missing-metadata')
-                for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views', 'runtime-counts.json'):
+                for name in ('config-index', 'reference-counts', 'reference-index', 'prepared-views', 'changes', 'runtime-counts.json'):
                     self.assertFalse((output / name).exists())

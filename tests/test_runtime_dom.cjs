@@ -115,9 +115,34 @@ async function open(query,options={}){
   media=media.replace("import('./runtime-references.mjs')",'window.importReferences()');
   w.eval(media);
   w.importSearch=()=>import(pathToFileURL(path.join(frontend,'search.mjs')).href);
-  await w.eval(fs.readFileSync(path.join(frontend,'structs.js'),'utf8').replace("import('./search.mjs')",'window.importSearch()'));
+  w.importChanges=async()=>{const {renderChanges}=await import(pathToFileURL(path.join(frontend,'changes.mjs')).href);return{renderChanges:context=>renderChanges({...context,data:options.changes})};};
+  await w.eval(fs.readFileSync(path.join(frontend,'structs.js'),'utf8').replace("import('./search.mjs')",'window.importSearch()').replace("import('./changes.mjs')",'window.importChanges()'));
   return{dom,requests,updateReferences,canvasRenders,revoked,spriteRequests,historyRequests,spriteReferenceRequests,assetReferenceRequests,spriteLoads:()=>spriteLoads};
 }
+
+test('Changes route uses retained snapshots without loading the live manifest or current definitions',async()=>{
+  const before='b'.repeat(40),after='c'.repeat(40);
+  const snapshots={[before]:{sha:before,title:'2026-11-17-rev951'},[after]:{sha:after,title:'2026-11-23-rev951'}};
+  const catalogue={version:1,snapshots,reports:[{before,after,types:{items:{summary:{added:0,removed:0,modified:1}}}}],candidates:{}};
+  const record={id:231,kind:'modified',before_name:'snape_grass',after_name:'snape_grass',fields:[{field:'param[levelrequire]',identity:{field:'param',entry:{type:'param',id:23}},before:['80'],after:['34'],before_parsed:[{text:'80'}],after_parsed:[{text:'34'}]}]};
+  const changes={catalogue:async()=>catalogue,records:async()=>[record],dispose(){}};
+  const {dom,requests}=await open('?type=changes',{changes});
+  try{
+    const d=dom.window.document;
+    for(let i=0;i<100&&!d.querySelector('.changes-record');i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(d.querySelector('h1').textContent,'Changes');assert.equal(d.querySelector('nav a[aria-current=page]').textContent,'Changes');
+    assert.equal(requests.includes('data/manifest.json'),false);
+    assert.equal(d.getElementById('changes-from').value,before);assert.equal(d.getElementById('changes-to').value,after);
+    assert.equal(d.getElementById('changes-retained'),null);
+    assert.equal(d.getElementById('changes-from').selectedOptions[0].textContent,'2026-11-17-rev951');
+    assert.equal(d.getElementById('changes-to').selectedOptions[0].textContent,'2026-11-23-rev951');
+    const detail=d.querySelector('.changes-record');detail.open=true;detail.dispatchEvent(new dom.window.Event('toggle'));
+    assert.equal(detail.querySelector('del').textContent,'80');assert.equal(detail.querySelector('ins').textContent,'34');
+    const parsed=d.querySelector('input[name=changes-format][value=parsed]');parsed.checked=true;parsed.dispatchEvent(new dom.window.Event('change'));
+    assert.match(detail.querySelector('.history-table').textContent,/Required level/);
+    assert.match(detail.querySelector('a[href$="#history"]').href,/type=items&id=231#history/);
+  }finally{dom.window.close();}
+});
 
 test('global search route uses all current config and asset types and keeps record navigation',async()=>{
   const searchIndexes=Object.fromEntries(['items','npcs','structs','enums','params','sprites','sounds','music','jingles'].map(type=>[type,[{id:623,name:'sword_'+type}]]));
@@ -645,7 +670,7 @@ test('historical IDs can be discovered without changing the current cache',async
 });
 
 for(const type of ['sprites','sounds','music','jingles'])test('runtime routes '+type+' into its streamed asset list',async()=>{
-  const{dom}=await open('?type='+type);try{const d=dom.window.document;assert.notEqual(d.querySelector('h1').textContent,'Could not load cache data');assert.ok(d.querySelector('main table tbody a'));assert.equal(d.querySelector('#config-type').value,type);assert.equal(d.querySelectorAll('#nav > a').length,0);}finally{dom.window.close();}
+  const{dom}=await open('?type='+type);try{const d=dom.window.document;assert.notEqual(d.querySelector('h1').textContent,'Could not load cache data');assert.ok(d.querySelector('main table tbody a'));assert.equal(d.querySelector('#config-type').value,type);assert.deepEqual([...d.querySelectorAll('#nav > a')].map(a=>a.textContent),['Changes']);}finally{dom.window.close();}
 });
 
 for(const type of ['sounds','music','jingles'])test(type+' history uses config-style badges and differences without cache numbers',async()=>{
@@ -740,7 +765,7 @@ test('index includes counted assets in the same bullet list and dropdown',async(
     }
     assert.ok(!d.querySelector('main').textContent.includes('Loaded on demand'));
     assert.equal(d.querySelector('.categories a[href="index.html?type=items"]').nextElementSibling.textContent,'64,254');
-    assert.equal(d.querySelectorAll('#nav > a').length,0);
+    assert.deepEqual([...d.querySelectorAll('#nav > a')].map(a=>a.textContent),['Changes']);
     const dropdown=d.querySelector('#config-type');dropdown.value='sounds';dropdown.dispatchEvent(new dom.window.Event('change'));
     await new Promise(resolve=>setTimeout(resolve,0));
     assert.equal(dom.window.location.search,'?type=sounds');
