@@ -434,8 +434,8 @@ async function run() {
       assert.equal(view.tBodies[0].rows[0].cells[0].querySelector('a').getAttribute('href'),`index.html?type=${type}&id=${id}`);
       assert.equal(view.tBodies[0].rows[0].cells[2].textContent,text);
       assert.ok(doc.querySelector('#config-type').selectedOptions[0].textContent.startsWith('Quick Chat'));
-      doc.querySelector('input[type=search]').value='no matching quick chat fixture';
-      doc.querySelector('input[type=search]').dispatchEvent(new dom.window.Event('input'));
+      doc.querySelector('main input[type=search]').value='no matching quick chat fixture';
+      doc.querySelector('main input[type=search]').dispatchEvent(new dom.window.Event('input'));
       assert.equal(view.tBodies[0].rows[0].textContent,'No matching records.');
     } finally { dom.window.close(); }
   }

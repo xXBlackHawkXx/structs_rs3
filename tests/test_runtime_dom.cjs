@@ -94,6 +94,8 @@ async function open(query,options={}){
   }
   let updateReferences;
   w.Rs3Runtime={node,status(){},asset(key,produce){if(!assets.has(key))assets.set(key,Promise.resolve().then(produce));return assets.get(key);},errorBox(container,error){container.append(node('p',error.message));},configTypes:{structs:'struct'},
+    async searchIndex(page){return options.searchIndexes?.[page]??[];},
+    async *searchRecords(page){yield options.searchRecords?.[page]??[];},
     async count(type){return type==='items'?64254:1;},
     async assetIndex(page){const r=await w.Rs3Runtime.ready;return page==='sprites'?r.sprites.list(manifest.cache):r.recordings.list(manifest.cache);},
     go(value){w.Rs3Media?.dispose();w.history.pushState(null,'',value);return w.Rs3Render();},
@@ -112,9 +114,31 @@ async function open(query,options={}){
   media=media.replace("import('./runtime-assets.mjs')",'window.importSpriteAssets()');
   media=media.replace("import('./runtime-references.mjs')",'window.importReferences()');
   w.eval(media);
-  await w.eval(fs.readFileSync(path.join(frontend,'structs.js'),'utf8'));
+  w.importSearch=()=>import(pathToFileURL(path.join(frontend,'search.mjs')).href);
+  await w.eval(fs.readFileSync(path.join(frontend,'structs.js'),'utf8').replace("import('./search.mjs')",'window.importSearch()'));
   return{dom,requests,updateReferences,canvasRenders,revoked,spriteRequests,historyRequests,spriteReferenceRequests,assetReferenceRequests,spriteLoads:()=>spriteLoads};
 }
+
+test('global search route uses all current config and asset types and keeps record navigation',async()=>{
+  const searchIndexes=Object.fromEntries(['items','npcs','structs','enums','params','sprites','sounds','music','jingles'].map(type=>[type,[{id:623,name:'sword_'+type}]]));
+  const {dom}=await open('?type=search&q=sword',{searchIndexes});
+  try{
+    const d=dom.window.document;
+    assert.equal(d.querySelector('h1').textContent,'Global search');
+    for(const type of Object.keys(searchIndexes)){
+      const section=d.querySelector(`[data-search-type="${type}"]`);
+      assert.match(section.querySelector('h2').textContent,/\(1\)/);
+      assert.equal(new URL(section.querySelector('a').href).searchParams.get('type'),type);
+    }
+    assert.match(d.querySelector('[role=status]').textContent,/9 results/);
+    assert.ok(d.querySelector('nav form[role=search]'));
+    await dom.window.Rs3Runtime.go('index.html?type=structs&id=623');
+    assert.match(d.querySelector('h1').textContent,/altar_unlock/);
+    await dom.window.Rs3Runtime.go('index.html?type=search&q=sword');
+    assert.equal(d.querySelector('h1').textContent,'Global search');
+    assert.equal(d.querySelectorAll('nav form[role=search]').length,1);
+  }finally{dom.window.close();}
+});
 
 for(const [query,expected,options] of [
   ['?type=sprites&id=0/0','SPRITES #0/0: sprite_zero',{spriteBytes:spriteBytes([[1,2,3]])}],
@@ -381,7 +405,7 @@ test('sprite listings can merge numbered names into atlases and remember the cho
     const group=[...table.tBodies[0].rows].find(row=>row.cells[1].textContent==='icons');
     assert.equal(group.cells.length,3);assert.equal(group.cells[2].textContent,'3');
     assert.equal(new URL(group.querySelector('a').href).searchParams.get('merge'),'1');
-    const search=d.querySelector('input[type=search]');search.value='12/0';search.dispatchEvent(new dom.window.Event('input'));
+    const search=d.querySelector('main input[type=search]');search.value='12/0';search.dispatchEvent(new dom.window.Event('input'));
     assert.equal(table.tBodies[0].rows.length,1);assert.equal(table.tBodies[0].rows[0].cells[1].textContent,'icons');
     assert.equal(spriteLoads(),0);
     await dom.window.Rs3Runtime.go('index.html?type=sprites');

@@ -162,6 +162,12 @@
     select.onchange = () => navigate(select.value ? url(select.value) : 'index.html');
     const controls = document.getElementById('nav');
     controls.append(el('label', 'Browse', {for:'config-type'}), select);
+    const globalSearch = el('form', null, {class:'header-search', role:'search', action:'index.html'});
+    const searchType = el('input', null, {type:'hidden', name:'type', value:'search'});
+    const searchText = el('input', null, {type:'search', name:'q', 'aria-label':'Search all config types and assets', placeholder:'Search all types…'});
+    globalSearch.append(searchType, searchText, el('button', 'Search', {type:'submit'}), link('search', undefined, 'Advanced'));
+    globalSearch.onsubmit = event => { event.preventDefault(); navigate(`index.html?${new URLSearchParams({type:'search',q:searchText.value})}`); };
+    controls.append(globalSearch);
     if (browseTypes.includes(page) && id !== null) {
       const browse = link(page, undefined, 'Browse all');
       browse.className = 'browse-all';
@@ -1020,6 +1026,27 @@
       const footer = document.getElementById('provenance');
       footer.append(document.createTextNode('Cache dumps: '), el('a', manifest.repository, {href: `https://github.com/${manifest.repository}/tree/${manifest.revision}/config`}), document.createTextNode(manifest.runtime ? ` · Latest published cache #${manifest.cache} · ${manifest.date} · ${manifest.revision.slice(0, 12)}` : ` · ${manifest.local ? 'Local input' : 'Commit ' + manifest.revision.slice(0, 12)} · Built ${new Date(manifest.built).toLocaleDateString('en-GB')}`));
       if (!page) indexPage();
+      else if (page === 'search') {
+        const {renderSearch} = await import('./search.mjs');
+        const searchTypes = [...types.filter(type => !type.endsWith('_params')), ...assetTypes];
+        await renderSearch({main,query,types:searchTypes,labels:typeLabels,assetTypes:[...assetTypes,...Object.keys(lookupTypes)],navigate,link,
+          loadIndex:type => manifest.runtime ? window.Rs3Runtime.searchIndex(type) : json(`data/${type}/index.json`),
+          async *records(type,signal) {
+            if (manifest.runtime) { yield* window.Rs3Runtime.searchRecords(type,signal); return; }
+            const {parseDump} = await import('./search-query.mjs');
+            const index = await json(`data/${type}/index.json`);
+            for (const chunk of new Set(index.map(row => Math.floor(Number(row.id)/manifest.chunkSize)))) {
+              signal.throwIfAborted();
+              const details = await json(`data/${type}/${chunk}.json`),batch=[];
+              for (const detail of Object.values(details)) {
+                if (typeof detail.source !== 'string') throw Error('Source fields are missing. Rebuild the config data.');
+                batch.push(...parseDump(detail.source));
+              }
+              yield batch;
+            }
+          },
+        });
+      }
       else if (manifest.runtime && window.Rs3Media.types.includes(page)) await window.Rs3Media.render(page, id, main, appendReferences);
       else if (!types.includes(page)) throw new Error(`Unknown config type: ${page}`);
       else if (id === null) await listing();

@@ -1,4 +1,4 @@
-"""Publish listing metadata and byte offsets; config definitions stay upstream."""
+"""Publish listings, bounded raw-field search objects and config byte offsets."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import gzip
@@ -70,6 +70,25 @@ def database_chunks(revision, session, output):
     return chunks
 
 
+def search_blocks(revision, page, records, output):
+    """Bound raw-field search objects independently of numeric ID sparsity."""
+    blocks, batch, size = [], [], 0
+    def flush():
+        if batch:
+            blocks.append(write_object(output, {'version': 1, 'revision': revision,
+                                                'page': page, 'records': batch}))
+    for identifier in sorted(records):
+        record = records[identifier]
+        length = len(json.dumps(record, ensure_ascii=False).encode('utf-8'))
+        if batch and (len(batch) >= 512 or size + length > 1024 * 1024):
+            flush()
+            batch, size = [], 0
+        batch.append(record)
+        size += length
+    flush()
+    return blocks
+
+
 def publish(revision, session, dumps, output):
     if not re.fullmatch('[a-f0-9]{40}', revision):
         raise ValueError('A full immutable revision is required')
@@ -92,6 +111,7 @@ def publish(revision, session, dumps, output):
             if set(ranges) != set(session.records[page]):
                 raise ValueError(f'Record offsets do not match {page}')
             entry['source'] = {'path': 'config/dump.' + FILES[page], 'bytes': len(raw)}
+            entry['search'] = search_blocks(revision, page, session.records[page], output)
             blocks = {}
             for number, descriptor in ranges.items():
                 blocks.setdefault(number // BLOCK_SIZE, {})[number] = descriptor
@@ -136,8 +156,10 @@ def main():
     path = args.output / 'index.json'
     if path.exists():
         pages = json.loads(path.read_text())['snapshots'].get(revision, {})
-        if (set(FILES) | set(PARAM_PAGES) | set(LOOKUP_PAGES)) <= pages.keys() and 'gridChunks' in pages.get('dbrows', {}):
-            refs = [ref for page in pages.values() for ref in [page['index'], *page.get('blocks', {}).values(), *page.get('gridChunks', {}).values()]]
+        if ((set(FILES) | set(PARAM_PAGES) | set(LOOKUP_PAGES)) <= pages.keys()
+                and 'gridChunks' in pages.get('dbrows', {})
+                and all('search' in pages[page] for page in FILES)):
+            refs = [ref for page in pages.values() for ref in [page['index'], *page.get('blocks', {}).values(), *page.get('gridChunks', {}).values(), *page.get('search', [])]]
             if all((args.output / (ref['sha256'] + '.json.gz')).exists() for ref in refs):
                 print(f'Config index already published for {revision}')
                 return

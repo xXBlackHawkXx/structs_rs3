@@ -4,7 +4,7 @@ A static interface for streaming the latest published RS3 configs, sprites and r
 
 ## Run
 
-Python 3.11 or newer packages and serves the interface. Packaging makes no upstream requests and includes no cache definitions or asset bytes. Small count summaries are bundled separately. No API keys, backend database or Node build is required.
+Python 3.11 or newer packages and serves the interface. Packaging makes no upstream requests and bundles generated listing, field-search, view and reference metadata. Asset bytes remain upstream. No API keys, backend database or Node build is required.
 
 From this folder:
 
@@ -23,7 +23,7 @@ The **Sprites**, **Sounds**, **Recordings** and **Jingles** links browse publish
 
 Config history reads every published event for the record from range-addressed timeline packs; it does not replay all caches locally. It uses the original styled history renderer, with word-level highlights, field labels and Raw/Parsed controls. Parsed streamed history conservatively decodes quoted text without resolving old names against today's definitions. Sprite and recording history use the publisher's identity rules, including reassignments and coverage boundaries. Missing historical inputs are reported as unavailable rather than as removals. Enable **Include historical IDs** on a config listing to discover IDs absent from the latest cache. These entries open their published timelines; archived display names are not guessed from current data. Coverage is limited by upstream publications; it is not a promise that every OpenRS2 snapshot has already been indexed.
 
-`dist-runtime/` contains the frontend, parser source and derived listing/seek/count metadata (currently about 30 MB). Definitions and asset bytes remain upstream. Each visit fetches only the relevant metadata files and records. Publish that directory on an ordinary static host. The latest snapshot means the latest live snapshot in the upstream **published dump catalogue**, so unsupported/unpublished snapshots are not silently substituted. A cache without published seek/listing metadata uses the full-stream fallback until metadata is refreshed.
+`dist-runtime/` contains the frontend, parser source and generated metadata, including raw fields in bounded search objects. Asset bytes remain upstream. Each visit fetches only the relevant metadata files and records; advanced queries scan the selected types' search objects. Publish that directory on an ordinary static host. The latest snapshot means the latest live snapshot in the upstream **published dump catalogue**, so unsupported/unpublished snapshots are not silently substituted. A cache without published seek/listing metadata uses the full-stream fallback until metadata is refreshed.
 
 The index and Browse dropdown include configs and assets together. Index counts use `frontend/runtime-counts.json` only when its revision matches the latest snapshot. Asset counts also match their publication versions. When no matching summary is available, counts load progressively from the current source collections and are cached for reuse; counting skips typed dependency/reference parsing. The small bundled summary contains counts only, requires no dump build during packaging, and never pins the site to its snapshot. A first visit to a newer snapshot can take longer while its counts are calculated.
 
@@ -44,7 +44,7 @@ These commands index typed references and create listing/byte-offset metadata wh
 ```powershell
 python -m unittest discover -s tests -v
 npm install --prefix .cache/runtime-check --no-save --ignore-scripts pyodide@0.27.7 jsdom@29.1.1 fake-indexeddb@6.2.8
-node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs
+node --test tests/test_runtime.mjs tests/test_runtime_dom.cjs tests/test_search.mjs
 # Include live checks against upstream metadata, sprites, audio and config data:
 $env:RS3_LIVE_TEST = '1'
 node --test tests/test_runtime.mjs
@@ -104,6 +104,9 @@ Relative interface/parser URLs support repository Pages and custom-domain sites.
 
 ## Viewer
 
+- **Search** in the header searches names, display text, IDs and listing metadata across configs and assets, with results grouped by type. **Advanced** opens field conditions: field/parameter existence, equality, substring matching, numeric comparisons and inclusive ranges. Combine up to 30 conditions with **All conditions** or **Any condition**, optionally restrict the type, and share the resulting URL. Each result identifies matching fields and values; result groups reveal 100 records at a time. Text search terms must all occur in a record's listing metadata.
+- Field queries use exact dump field names (`cost`, `model`, etc.); `id` and `dump_name` also work. Parameter conditions accept the CS2 parameter ID or symbolic name and inspect attached `param=` values. Equality compares unquoted text case sensitively or equivalent numeric values; Contains ignores case. Numeric queries accept finite decimal/scientific values and exclude empty or nonnumeric fields. Repeated fields match when any occurrence satisfies each condition. Asset field queries use published listing metadata (for example `width`, `frames`, `available`), without fetching media bytes. Search covers current records. Unavailable type searches are reported explicitly alongside completed groups.
+- Compact field-search objects are published by `python -m tools.config_index --latest` and checked against the active revision and checksums. Older metadata falls back to streaming that revision's raw dump for field queries. Name/ID search needs only listings; it does not start Python, scan references or fetch definitions. Legacy generated builds support the same search using their local source config chunks.
 - The original categories, Scenery, Cursors, Quick Chat, and the additional config types below have search, sorting, record filters, and pagination. Scenery comes from `dump.loc` and uses `index.html?type=scenery&id=ID`; its native fields use `type=scenery_params`. Cursors come from `dump.cursor`, with `type=cursors` and `type=cursor_params`.
 - Quick Chat categories (`type=quickchatcategories`) and phrases (`type=quickchatphrases`) come from `dump.quickchatcat` and `dump.quickchatphrase`. Listings show searchable/sortable descriptions or phrase text alongside dump names. Category entries link to subcategories and phrases, with printable shortcut keys shown alongside their numeric codes. Phrases link to automatic responses, and all these relationships have incoming references.
 - Quick Chat templates retain their commands as text. Supported command arguments resolve to enums, varbits, player variables, and skill symbol IDs, with reverse references to linked configs. Unknown commands remain literal text; player-specific values are not evaluated. Shared parameters and database/enum values typed as `chatcat` or `chatphrase` link to the new records.

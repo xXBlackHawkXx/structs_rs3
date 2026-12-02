@@ -1,4 +1,5 @@
 import {bounded, gunzip, jsonBytes, verified} from './runtime-sources.mjs';
+import {dumpParser} from './search-query.mjs';
 const HASH = /^[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
 
@@ -46,6 +47,43 @@ export class ConfigIndex {
     const value = await this.object(entry.index);
     if (value.version !== 1 || value.revision !== revision || value.page !== page || !Array.isArray(value.rows) || value.rows.length > 2_000_000 || value.rows.some(row=>typeof row.name !== 'string' || !(typeof row.id === 'string' || Number.isSafeInteger(row.id)))) throw Error('Config index snapshot mismatch.');
     return value.rows;
+  }
+  async *searchRecords(revision, page, signal) {
+    const entry = await this.page(revision, page);
+    if (!entry) throw Error('Search data is not published for this type.');
+    if (Array.isArray(entry.search)) {
+      for (const ref of entry.search) {
+        signal?.throwIfAborted();
+        const value = await this.object(ref);
+        if (value.version !== 1 || value.revision !== revision || value.page !== page || !Array.isArray(value.records) || value.records.some(r=>!Number.isSafeInteger(r.id) || typeof r.name !== 'string' || !Array.isArray(r.fields) || r.fields.some(f=>!Array.isArray(f) || f.length!==2 || f.some(v=>typeof v!=='string')))) throw Error('Search index snapshot mismatch.');
+        yield value.records;
+      }
+      return;
+    }
+    // Old deployments can search the immutable source until metadata is refreshed.
+    if (!entry.source || !Number.isSafeInteger(entry.source.bytes) || entry.source.bytes < 1 || !/^config\/dump\.[a-z]+$/.test(entry.source.path)) throw Error('Field search is unavailable for this type.');
+    const response = await this.fetcher(`https://raw.githubusercontent.com/Joshua-F/rs3-dumps/${revision}/${entry.source.path}`, {cache:'force-cache',signal});
+    if (!response.ok || !response.body) throw Error(`Could not load search source (HTTP ${response.status}).`);
+    const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true}),parser=dumpParser();
+    let tail='',batch=[],received=0;
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const {done,value}=await reader.read();if(done)break;
+        received+=value.length;
+        if(received>entry.source.bytes)throw Error('Search source size mismatch.');
+        const lines=(tail+decoder.decode(value,{stream:true})).split('\n');tail=lines.pop();
+        for (const line of lines) {
+          const record=parser.line(line);if(record)batch.push(record);
+          if(batch.length>=512){yield batch;batch=[];signal?.throwIfAborted();}
+        }
+      }
+      if(received!==entry.source.bytes)throw Error('Truncated search source.');
+      tail+=decoder.decode();
+      const previous=parser.line(tail);if(previous)batch.push(previous);
+      const last=parser.finish();if(last)batch.push(last);
+      if(batch.length)yield batch;
+    } finally { await reader.cancel().catch(()=>{}); }
   }
   async databaseChunk(revision, number) {
     if (!Number.isSafeInteger(number) || number < 0) throw Error('Invalid database row chunk.');

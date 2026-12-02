@@ -443,7 +443,7 @@ def main():
     counts = BrowserData(records, symbols).build(args.output)
     # Full revision history is large; release the current dump before expanding it.
     del records, symbols
-    for name in ("index.html", "structs.js", "style.css", "key_labels.json"):
+    for name in ("index.html", "structs.js", "style.css", "key_labels.json", "search.mjs", "search-query.mjs"):
         shutil.copyfile(FRONTEND / name, args.output / name)
     shutil.copytree(FRONTEND / 'images',args.output / 'images',dirs_exist_ok=True)
     history = None if args.no_history else prepare_history(args.history_dir, args.output, FILES, TYPE_PAGES, revision)

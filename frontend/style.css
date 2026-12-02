@@ -8,6 +8,16 @@ a:hover { text-decoration: underline; }
 .home { font-weight: 650; font-size: 1.15rem; color: #e4edff; padding: 8px 0; white-space: nowrap; }
 .nav-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .nav-controls label { color: #aebed9; font-size: .875rem; }
+.header-search { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.header-search input[type=search] { width: 210px; }
+.advanced-search { border: 1px solid #475980; margin: 16px 0; padding: 12px; }
+.search-condition { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.search-condition input { width: min(190px, 100%); box-sizing: border-box; }
+.search-condition [hidden] { display: none; }
+.search-results section { border-top: 1px solid #313e59; padding-top: 8px; margin-top: 20px; }
+.search-result-list { padding-left: 24px; }
+.search-result-list > li { margin-bottom: 16px; }
+.search-matches { color: #aebed9; font: .85rem monospace; padding-left: 20px; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .nav-controls select { min-width: 190px; max-width: 100%; background-color: #17263e; border-color: #526987; padding-top: 9px; padding-bottom: 9px; }
 .browse-all { display: inline-block; padding: 9px 14px; border: 1px solid #526987; border-radius: 4px; background: #243d62; color: #e4edff; font-weight: 600; white-space: nowrap; }
 .browse-all:hover { background: #314e78; text-decoration: none; }

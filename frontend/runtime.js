@@ -147,6 +147,8 @@
   window.addEventListener('pagehide',()=>{worker?.terminate();for(const p of imageCache.values())p.then(URL.revokeObjectURL).catch(()=>{});});
   window.Rs3Runtime={
     ready,call,status,node,errorBox,spriteUrl,historyInto,go,installNavigation,
+    async searchIndex(page){const {manifest,configIndex}=await ready;const rows=await configIndex.index(manifest.revision,page);if(rows===undefined)throw Error('Listing search is unavailable for this type.');return rows;},
+    async *searchRecords(page,signal){const {manifest,configIndex}=await ready;yield* configIndex.searchRecords(manifest.revision,page,signal);},
     async count(page){
       const {manifest,sources,countSummary}=await ready;
       const publicationPath=page==='sprites'?'sprites/rs3/v1/release.json.gz':['sounds','music','jingles'].includes(page)?'audio/rs3/v1/catalog.json':null;

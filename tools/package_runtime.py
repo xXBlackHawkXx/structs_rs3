@@ -80,4 +80,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     output = package(args.output, args.metadata_dir)
     size = sum(p.stat().st_size for p in output.rglob('*') if p.is_file())
-    print(f'Runtime site: {output} ({size:,} bytes; no cache data)')
+    print(f'Runtime site: {output} ({size:,} bytes; assets remain upstream)')

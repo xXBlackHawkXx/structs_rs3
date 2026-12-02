@@ -7,7 +7,7 @@ import unittest
 
 from builder.build import FILES, parse_dump
 from runtime.browser import Session
-from tools.config_index import database_chunks, publish, record_ranges
+from tools.config_index import database_chunks, publish, record_ranges, search_blocks
 
 
 class ConfigIndexTests(unittest.TestCase):
@@ -36,6 +36,25 @@ class ConfigIndexTests(unittest.TestCase):
             rows = json.loads(gzip.decompress((Path(directory) / (ref['sha256'] + '.json.gz')).read_bytes()))['rows']
             self.assertEqual([r['id'] for r in rows], [0, 1025])
             self.assertFalse(any('fields' in row or 'source' in row for row in rows))
+            search = [record for ref in entry['search'] for record in
+                      json.loads(gzip.decompress((Path(directory) / (ref['sha256'] + '.json.gz')).read_bytes()))['records']]
+            self.assertEqual(search, list(session.records['sequences'].values()))
+
+    def test_search_blocks_bound_sparse_records_and_preserve_repeated_raw_fields(self):
+        records = {i * 1024: {'id': i * 1024, 'name': f'entry_{i}',
+                             'fields': [['param', 'reward,"Café, coins"'], ['value', '0'], ['value', '-7']]}
+                   for i in range(513)}
+        with tempfile.TemporaryDirectory() as directory:
+            refs = search_blocks('a' * 40, 'structs', records, Path(directory))
+            self.assertEqual(len(refs), 2)
+            restored = []
+            for ref in refs:
+                compressed = (Path(directory) / (ref['sha256'] + '.json.gz')).read_bytes()
+                self.assertEqual(hashlib.sha256(compressed).hexdigest(), ref['sha256'])
+                value = json.loads(gzip.decompress(compressed))
+                self.assertEqual((value['revision'], value['page']), ('a' * 40, 'structs'))
+                restored.extend(value['records'])
+            self.assertEqual(restored, list(records.values()))
 
     def test_partial_records_resolve_names_without_loading_linked_definitions(self):
         session = Session()
