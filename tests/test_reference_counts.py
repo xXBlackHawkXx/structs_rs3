@@ -6,12 +6,27 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from builder.build import BrowserData, FILES
-from tools.reference_counts import ASSET_PAGES, from_site, index_counts, publish
+from tools.reference_counts import ASSET_PAGES, from_site, index_counts, publish, latest_revision
 
 
 class ReferenceCountTests(unittest.TestCase):
+    def test_latest_revision_uses_live_catalogue_without_waiting_for_history_publication(self):
+        catalogue = {'version': 3, 'kind': 'rs3-dump-index', 'dumps': [
+            {'commitSha': 'c' * 40, 'environment': 'beta', 'openRs2': {'id': 9}},
+            {'commitSha': 'b' * 40, 'environment': 'live', 'openRs2': {'id': 8}},
+            {'commitSha': 'a' * 40, 'openRs2': {'id': 7}},
+        ]}
+        with patch('tools.reference_counts.request', return_value=io.BytesIO(json.dumps(catalogue).encode())) as request:
+            self.assertEqual(latest_revision(), 'b' * 40)
+            request.assert_called_once_with('https://archive.rsprox.net/dumps/rs3/index.json', revalidate=True)
+        catalogue['dumps'][1]['openRs2'].pop('id')
+        with patch('tools.reference_counts.request', return_value=io.BytesIO(json.dumps(catalogue).encode())):
+            with self.assertRaisesRegex(ValueError, 'OpenRS2 cache identity'):
+                latest_revision()
+
     def test_reference_and_native_field_counts_match_original_builder(self):
         records = {page: {} for page in FILES}
         records['params'][4] = {'id': 4, 'name': 'reward', 'fields': [('type', 'obj')]}

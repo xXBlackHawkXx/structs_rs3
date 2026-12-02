@@ -49,10 +49,12 @@ CHUNK_SIZE = 128
 SYMBOL_FILES = {"graphic": "graphic", "category": "category", "stat": "stat", "varplayer": "varp", "model": "model"}
 
 
-def request(url):
+def request(url, *, revalidate=False):
     headers = {
         "User-Agent": "rs3-structs-viewer/1.0", "Accept": "application/vnd.github+json",
     }
+    if revalidate:
+        headers['Cache-Control'] = 'no-cache'
     token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
     if token and url.startswith('https://api.github.com/'):
         headers['Authorization'] = f'Bearer {token}'

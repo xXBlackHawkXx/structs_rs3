@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gzipSync} from 'node:zlib';
-import {readFile} from 'node:fs/promises';
+import {readFile,writeFile,mkdtemp,rm} from 'node:fs/promises';
+import {join} from 'node:path';
 import {createRequire} from 'node:module';
 import {Sources,HistoryPacks,ARCHIVE,sha256,jsonBytes} from '../frontend/runtime-sources.mjs';
 import {Sprites,Recordings,decodeSprite,decodeSpriteFrames,trimSprite,spriteSheet,spriteAtlas,spriteSheetLayout,groupSpriteAtlases,unpackContainer,recordingHistoryChanges,spriteHistoryChanges} from '../frontend/runtime-assets.mjs';
@@ -11,8 +12,44 @@ import {rendererHistory} from '../frontend/runtime-history.mjs';
 import {snapshotCount} from '../frontend/runtime-counts.mjs';
 import {ReferenceCounts,ReferenceIndex,publishedReferences,applyReferenceCounts,spriteReferences,assetReferences} from '../frontend/runtime-references.mjs';
 import {ConfigIndex} from '../frontend/runtime-configs.mjs';
+import {buildAssetIndexes} from '../tools/asset_index.mjs';
 
 const json = value => new TextEncoder().encode(JSON.stringify(value));
+
+test('asset publication lag does not roll back or block current config deployment',async()=>{
+  const directory=await mkdtemp(new URL('../.cache/asset-publication-',import.meta.url));
+  const revision='b'.repeat(40),old='a'.repeat(40),snapshot={commitSha:revision,openRs2:{id:8}};
+  const sources={async latest(){return{latest:snapshot,snapshots:[snapshot]};},async publication(){return{sources:{'sprites/rs3/v1/release.json.gz':{sha256:'a'.repeat(64)},'audio/rs3/v1/catalog.json':{sha256:'b'.repeat(64)}}};},async json(){return{version:1,caches:[{cacheId:7,effectsRef:'old',streamsRef:'old',jinglesRef:'old'}]};}};
+  const sprites={async release(){return{snapshots:{7:'old'}};},async list(){throw Error('An unavailable sprite cache must not be substituted.');}};
+  const recordings={async list(){throw Error('An unavailable audio cache must not be substituted.');}};
+  try{
+    await writeFile(join(directory,'runtime-counts.json'),JSON.stringify({version:1,revision,counts:{items:42,sprites:1,sounds:2,music:3,jingles:4}}));
+    await buildAssetIndexes({revision,metadataDir:directory,sources,sprites,recordings,log:()=>{}});
+    const catalogue=JSON.parse(await readFile(join(directory,'config-index/index.json'),'utf8'));
+    for(const page of ['sprites','sounds','music','jingles'])assert.match(catalogue.snapshots[revision][page].unavailable,/cache #8/);
+    assert.equal(catalogue.snapshots[old],undefined);
+    const summary=JSON.parse(await readFile(join(directory,'runtime-counts.json'),'utf8'));
+    assert.equal(summary.revision,revision);assert.deepEqual(summary.counts,{items:42});
+    const index=new ConfigIndex('https://viewer.example/',async()=>Response.json(catalogue));
+    await assert.rejects(()=>index.index(revision,'sprites'),/Sprites have not been published for cache #8/);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test('asset indexes honour the workflow snapshot even when the live catalogue advances mid-build',async()=>{
+  const directory=await mkdtemp(new URL('../.cache/asset-publication-',import.meta.url));
+  const revision='a'.repeat(40),snapshot={commitSha:revision,openRs2:{id:7}},newer={commitSha:'b'.repeat(40),openRs2:{id:8}},loads=[];
+  const sources={async latest(){return{latest:newer,snapshots:[newer,snapshot]};},async publication(){return{sources:{'sprites/rs3/v1/release.json.gz':{sha256:'a'.repeat(64)},'audio/rs3/v1/catalog.json':{sha256:'b'.repeat(64)}}};},async json(){return{version:1,caches:[{cacheId:7,effectsRef:'old',streamsRef:'old',jinglesRef:'old'}]};}};
+  const sprites={async release(){return{snapshots:{7:'old'}};},async list(cache){loads.push(cache);return[];}};
+  const recordings={async list(cache){loads.push(cache);return[];}};
+  try{
+    await writeFile(join(directory,'runtime-counts.json'),JSON.stringify({version:1,revision,counts:{items:42}}));
+    await buildAssetIndexes({revision,metadataDir:directory,sources,sprites,recordings,log:()=>{}});
+    assert.deepEqual(loads,[7,7,7,7]);
+    const catalogue=JSON.parse(await readFile(join(directory,'config-index/index.json'),'utf8'));
+    assert.deepEqual(Object.keys(catalogue.snapshots),[revision]);
+    for(const page of ['sprites','sounds','music','jingles'])assert.equal(catalogue.snapshots[revision][page].records,0);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
 
 async function configFixture(revision, text) {
   const assets={},source=new TextEncoder().encode(text),headers=[...text.matchAll(/^\/\/ *(\d+)\r?$/gm)],records={},rows=[];
@@ -282,9 +319,26 @@ test('published metadata is pinned and rejects corrupt objects',async()=>{
   let corrupt=false;const requests=[];
   const fetcher=async url=>{requests.push(url);if(url.endsWith('current.json'))return Response.json({version:1,heads:{rs3:sha},sources:{'dumps/rs3/index.json':{sha256:hash,key:'history-static/v1/viewer/objects/'+hash,bytes:bytes.length}}});return new Response(corrupt?new Uint8Array(bytes.length):bytes);};
   const sources=new Sources(fetcher);
-  assert.equal((await sources.latest()).latest.openRs2.id,7);
+  assert.equal((await sources.json('dumps/rs3/index.json')).dumps[0].openRs2.id,7);
   assert.ok(requests.some(url=>url.endsWith(hash)));
-  corrupt=true;await assert.rejects(()=>sources.latest(),/checksum/);
+  corrupt=true;await assert.rejects(()=>sources.json('dumps/rs3/index.json'),/checksum/);
+});
+
+test('current dump discovery bypasses a stale historical publication and revalidates the live catalogue',async()=>{
+  const requests=[];
+  const sources=new Sources(async(url,options)=>{
+    requests.push({url,cache:options.cache});
+    assert.ok(String(url).endsWith('/dumps/rs3/index.json'));
+    return Response.json({version:3,kind:'rs3-dump-index',dumps:[
+      {commitSha:sha,environment:'beta',openRs2:{id:8}},
+      {commitSha:sha,environment:'live',openRs2:{id:7}},
+      {commitSha:beforeSha,environment:'live',openRs2:{id:6}},
+    ]});
+  });
+  sources.publicationPromise=Promise.resolve({version:1,heads:{rs3:beforeSha},sources:{'dumps/rs3/index.json':{sha256:'a'.repeat(64),key:'history-static/v1/viewer/objects/'+'a'.repeat(64),bytes:1}}});
+  const {latest,snapshots}=await sources.latest();
+  assert.equal(latest.commitSha,sha);assert.equal(latest.openRs2.id,7);assert.equal(snapshots.length,2);
+  assert.equal(requests.length,1);assert.equal(requests[0].cache,'no-cache');
 });
 
 test('record timeline includes both same-day snapshots and removals',async()=>{
@@ -431,8 +485,8 @@ test('foreground navigation does not wait for a cold reference download',async t
   assert.equal(worker.requests.filter(url=>url.endsWith('dump.seq')).length,1);
 });
 
-test('live metadata, sprite pixels, config history and OpenRS2 audio agree on a cache',{skip:!process.env.RS3_LIVE_TEST},async()=>{
-  const sources=new Sources(),{latest}=await sources.latest(),cache=latest.openRs2.id;
+test('published metadata, sprite pixels, config history and OpenRS2 audio agree on the historical publication cache',{skip:!process.env.RS3_LIVE_TEST},async()=>{
+  const sources=new Sources(),published=await sources.json('dumps/rs3/index.json'),latest=published.dumps.find(d=>(d.environment??d.openRs2?.environment??'live')==='live'),cache=latest.openRs2.id;
   const sprites=new Sprites(sources),{bytes}=await sprites.source(cache,'0/0');assert.ok(decodeSprite(bytes).rgba.length);
   const history=await new HistoryPacks(sources).timeline('struct',623);assert.ok(history.events.length);assert.equal(history.head,latest.commitSha);
   const recordings=new Recordings(sources),summary=await recordings.summary(cache),bucket=await recordings.bucket(summary,'effect/0'),id=Number(Object.keys(bucket).find(id=>bucket[id].manifest));

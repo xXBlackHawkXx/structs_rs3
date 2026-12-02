@@ -44,6 +44,7 @@ export class ConfigIndex {
   async index(revision, page) {
     const entry = await this.page(revision, page);
     if (!entry) return undefined;
+    if (entry.unavailable) throw Error(entry.unavailable);
     const value = await this.object(entry.index);
     if (value.version !== 1 || value.revision !== revision || value.page !== page || !Array.isArray(value.rows) || value.rows.length > 2_000_000 || value.rows.some(row=>typeof row.name !== 'string' || !(typeof row.id === 'string' || Number.isSafeInteger(row.id)))) throw Error('Config index snapshot mismatch.');
     return value.rows;

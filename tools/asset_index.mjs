@@ -14,19 +14,37 @@ const read=async(path,fallback)=>{try{return JSON.parse(await readFile(path,'utf
 const kinds={sprites:null,sounds:'effect',music:'music',jingles:'jingle'};
 const publicationPath=page=>page==='sprites'?'sprites/rs3/v1/release.json.gz':'audio/rs3/v1/catalog.json';
 
-export async function buildAssetIndexes(){
-  const sources=new Sources(),{latest}=await sources.latest(),publication=await sources.publication();
-  const revision=latest.commitSha,cache=latest.openRs2.id,output=resolve(metadata,'config-index');
+export async function buildAssetIndexes({revision:requested,metadataDir=metadata,sources=new Sources(),sprites,recordings,log=console.log}={}){
+  const {latest,snapshots}=await sources.latest(),publication=await sources.publication();
+  const snapshot=requested?snapshots.find(s=>s.commitSha===requested):latest;
+  if(!snapshot||!Number.isSafeInteger(snapshot.openRs2?.id))throw Error('The selected dump has no exact published asset cache identity.');
+  const revision=snapshot.commitSha,cache=snapshot.openRs2.id,output=resolve(metadataDir,'config-index');
   await mkdir(output,{recursive:true});
   const catalogue=await read(resolve(output,'index.json'),{version:1,snapshots:{}});
   const pages=catalogue.snapshots[revision]??={};
-  const sprites=new Sprites(sources),recordings=new Recordings(sources);
-  const summary=await read(resolve(metadata,'runtime-counts.json'),{version:1,revision,counts:{}});
+  sprites??=new Sprites(sources);recordings??=new Recordings(sources);
+  const summary=await read(resolve(metadataDir,'runtime-counts.json'),{version:1,revision,counts:{}});
   if(summary.revision!==revision)throw Error('Config and asset indexes must use the same dump revision.');
   summary.sources??={};
+  let audioCatalogue;
   for(const [page,kind] of Object.entries(kinds)){
     const path=publicationPath(page),version=publication.sources[path]?.sha256;
     if(!version)throw Error('Missing immutable asset publication: '+page);
+    let unavailable;
+    if(page==='sprites'){
+      if(!(await sprites.release()).snapshots[cache])unavailable=`Sprites have not been published for cache #${cache}.`;
+    }else{
+      audioCatalogue??=await sources.json('audio/rs3/v1/catalog.json');
+      if(audioCatalogue.version!==1||!Array.isArray(audioCatalogue.caches))throw Error('Invalid audio catalogue.');
+      const header=audioCatalogue.caches.find(c=>c.cacheId===cache);
+      if(!header?.[kind==='effect'?'effectsRef':kind==='jingle'?'jinglesRef':'streamsRef'])unavailable=`This cache has no published recording index for this category (cache #${cache}).`;
+    }
+    if(unavailable){
+      pages[page]={assetVersion:version,unavailable};
+      delete summary.counts[page];summary.sources[path]=version;
+      log(`${page}: ${unavailable} Current config deployment will continue.`);
+      continue;
+    }
     const existing=pages[page];
     if(existing?.assetVersion===version&&Number.isSafeInteger(existing.records)){
       try{await access(resolve(output,existing.index.sha256+'.json.gz'));summary.counts[page]=existing.records;summary.sources[path]=version;continue;}catch{}
@@ -37,10 +55,10 @@ export async function buildAssetIndexes(){
     await writeFile(resolve(output,hash+'.json.gz'),compressed);
     pages[page]={assetVersion:version,records:rows.length,index:{sha256:hash,bytes:compressed.length,rawBytes:raw.length}};
     summary.counts[page]=rows.length;summary.sources[path]=version;
-    console.log(`${page}: ${rows.length} entries, ${compressed.length} bytes`);
+    log(`${page}: ${rows.length} entries, ${compressed.length} bytes`);
   }
   await writeFile(resolve(output,'index.json'),JSON.stringify(catalogue));
-  await writeFile(resolve(metadata,'runtime-counts.json'),JSON.stringify(summary,null,2)+'\n');
+  await writeFile(resolve(metadataDir,'runtime-counts.json'),JSON.stringify(summary,null,2)+'\n');
 }
 
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))await buildAssetIndexes();
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))await buildAssetIndexes({revision:process.env.RS3_REVISION});

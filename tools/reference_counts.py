@@ -134,20 +134,19 @@ def from_site(site):
 
 
 def latest_revision():
-    base = 'https://archive.rsprox.net/'
-    with request(base + 'history-static/v1/viewer/current.json') as response:
-        publication = json.load(response)
-    ref = publication['sources']['dumps/rs3/index.json']
-    digest = ref['sha256']
-    if not re.fullmatch('[a-f0-9]{64}', digest) or ref['key'] != 'history-static/v1/viewer/objects/' + digest:
-        raise ValueError('Invalid snapshot catalogue reference')
-    with request(base + ref['key']) as response:
-        raw = response.read()
-    if len(raw) != ref['bytes'] or hashlib.sha256(raw).hexdigest() != digest:
-        raise ValueError('Snapshot catalogue checksum mismatch')
-    catalogue = json.loads(raw)
-    return next(d['commitSha'] for d in catalogue['dumps']
-                if (d.get('environment') or d.get('openRs2', {}).get('environment') or 'live') == 'live')
+    # Current dump discovery must not be pinned to an older history publication.
+    with request('https://archive.rsprox.net/dumps/rs3/index.json', revalidate=True) as response:
+        catalogue = json.load(response)
+    if catalogue.get('version') not in (1, 2, 3) or catalogue.get('kind') != 'rs3-dump-index' or not isinstance(catalogue.get('dumps'), list):
+        raise ValueError('Invalid current snapshot catalogue')
+    snapshots = [d for d in catalogue['dumps']
+                 if (d.get('environment') or d.get('openRs2', {}).get('environment') or 'live') == 'live']
+    if not snapshots or any(not re.fullmatch('[a-f0-9]{40}', d.get('commitSha', '')) for d in snapshots):
+        raise ValueError('Invalid current cache snapshot')
+    cache = snapshots[0].get('openRs2', {}).get('id')
+    if type(cache) is not int or cache < 0:
+        raise ValueError('The latest published dump has no exact OpenRS2 cache identity')
+    return snapshots[0]['commitSha']
 
 
 def load_records(revision, *, audio_symbols=False):

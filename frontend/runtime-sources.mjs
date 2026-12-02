@@ -58,7 +58,10 @@ export class Sources {
   }
   async json(path, options) { return jsonBytes(await this.request(path, options)); }
   async latest(signal) {
-    const catalogue = await this.json('dumps/rs3/index.json', {signal});
+    // The history viewer publication can lag behind newly published dumps.
+    // Discover current snapshots from the live catalogue, then bind every
+    // config and asset request to the selected immutable commit/cache identity.
+    const catalogue = await this.json('dumps/rs3/index.json', {signal,mutable:true});
     if (![1, 2, 3].includes(catalogue.version) || catalogue.kind !== 'rs3-dump-index' || !Array.isArray(catalogue.dumps)) throw Error('Invalid revision catalogue.');
     const snapshots = catalogue.dumps.filter(d => (d.environment ?? d.openRs2?.environment ?? 'live') === 'live');
     if (snapshots.some(d => !SHA.test(d.commitSha))) throw Error('Invalid cache snapshot.');
